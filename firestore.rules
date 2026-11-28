@@ -1,0 +1,360 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== GLOBAL HARDENED PRIMITIVES ====================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function hasValidStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function hasMasterGate(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function hasParentEvent(userId, eventId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/events/$(eventId));
+    }
+
+    // ==================== VALIDATION BLUEPRINTS ====================
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+        'ownerId', 'displayName', 'eventsSyncedCount',
+        'sponsorsSyncedCount', 'speakersSyncedCount', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'displayName', 'eventsSyncedCount',
+        'sponsorsSyncedCount', 'speakersSyncedCount', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && hasValidStr(data.displayName, 1, 120)
+      && data.eventsSyncedCount is number && data.eventsSyncedCount >= 0 && data.eventsSyncedCount <= 50000
+      && data.sponsorsSyncedCount is number && data.sponsorsSyncedCount >= 0 && data.sponsorsSyncedCount <= 250000
+      && data.speakersSyncedCount is number && data.speakersSyncedCount >= 0 && data.speakersSyncedCount <= 250000
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTrackedEvent(data, userId, eventId) {
+      return data.keys().hasAll([
+        'ownerId', 'eventId', 'name', 'category', 'format', 'country', 'city',
+        'dates', 'yearRange', 'organizer', 'website', 'speakersUrl', 'sponsorsUrl',
+        'brandFit', 'estimatedScale', 'source', 'lastSpeakerCrawlAt',
+        'lastSpeakerCrawlStatus', 'discoveredAt', 'lastVerifiedAt', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'eventId', 'name', 'category', 'format', 'country', 'city',
+        'dates', 'yearRange', 'organizer', 'website', 'speakersUrl', 'sponsorsUrl',
+        'brandFit', 'estimatedScale', 'source', 'lastSpeakerCrawlAt',
+        'lastSpeakerCrawlStatus', 'discoveredAt', 'lastVerifiedAt', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && isValidId(data.eventId)
+      && data.eventId == eventId
+      && hasValidStr(data.name, 1, 240)
+      && hasValidStr(data.category, 1, 80)
+      && hasValidStr(data.format, 1, 40)
+      && hasValidStr(data.country, 1, 60)
+      && hasValidStr(data.city, 0, 120)
+      && hasValidStr(data.dates, 0, 160)
+      && hasValidStr(data.yearRange, 0, 40)
+      && hasValidStr(data.organizer, 0, 200)
+      && hasValidStr(data.website, 1, 500)
+      && hasValidStr(data.speakersUrl, 0, 500)
+      && hasValidStr(data.sponsorsUrl, 0, 500)
+      && data.brandFit in ['GTN', 'CTE', 'GTN & CTE']
+      && hasValidStr(data.estimatedScale, 0, 200)
+      && hasValidStr(data.source, 0, 160)
+      && hasValidStr(data.lastSpeakerCrawlAt, 0, 64)
+      && hasValidStr(data.lastSpeakerCrawlStatus, 0, 160)
+      && hasValidStr(data.discoveredAt, 0, 64)
+      && hasValidStr(data.lastVerifiedAt, 0, 64)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTrackedSponsor(data, userId, sponsorId) {
+      return data.keys().hasAll([
+        'ownerId', 'sponsorId', 'eventId', 'eventName', 'eventWebsite',
+        'companyName', 'companyWebsite', 'role', 'country', 'category',
+        'relevanceTier', 'relevanceReason', 'isTechSolutionVendor', 'isPaidSponsor',
+        'vendorClassification', 'source', 'sourceUrl', 'verificationMethod',
+        'discoveredAt', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'sponsorId', 'eventId', 'eventName', 'eventWebsite',
+        'companyName', 'companyWebsite', 'role', 'country', 'category',
+        'relevanceTier', 'relevanceReason', 'isTechSolutionVendor', 'isPaidSponsor',
+        'vendorClassification', 'source', 'sourceUrl', 'verificationMethod',
+        'discoveredAt', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && isValidId(data.sponsorId)
+      && data.sponsorId == sponsorId
+      && isValidId(data.eventId)
+      && hasValidStr(data.eventName, 1, 240)
+      && hasValidStr(data.eventWebsite, 0, 500)
+      && hasValidStr(data.companyName, 1, 200)
+      && hasValidStr(data.companyWebsite, 1, 500)
+      && hasValidStr(data.role, 0, 160)
+      && hasValidStr(data.country, 1, 60)
+      && hasValidStr(data.category, 1, 80)
+      && hasValidStr(data.relevanceTier, 0, 60)
+      && hasValidStr(data.relevanceReason, 0, 400)
+      && data.isTechSolutionVendor is bool
+      && data.isPaidSponsor is bool
+      && hasValidStr(data.vendorClassification, 0, 120)
+      && hasValidStr(data.source, 0, 160)
+      && hasValidStr(data.sourceUrl, 0, 500)
+      && hasValidStr(data.verificationMethod, 0, 80)
+      && hasValidStr(data.discoveredAt, 0, 64)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidTrackedSpeaker(data, userId, speakerId) {
+      return data.keys().hasAll([
+        'ownerId', 'speakerId', 'eventId', 'eventName', 'eventWebsite', 'eventDates',
+        'speakerName', 'jobTitle', 'company', 'companyWebsite', 'linkedinOrProfileUrl',
+        'sessionTopic', 'speakerRole', 'country', 'category', 'seniorityTier',
+        'source', 'sourceUrl', 'verificationMethod', 'discoveredAt', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'speakerId', 'eventId', 'eventName', 'eventWebsite', 'eventDates',
+        'speakerName', 'jobTitle', 'company', 'companyWebsite', 'linkedinOrProfileUrl',
+        'sessionTopic', 'speakerRole', 'country', 'category', 'seniorityTier',
+        'source', 'sourceUrl', 'verificationMethod', 'discoveredAt', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && isValidId(data.speakerId)
+      && data.speakerId == speakerId
+      && isValidId(data.eventId)
+      && hasValidStr(data.eventName, 1, 240)
+      && hasValidStr(data.eventWebsite, 0, 500)
+      && hasValidStr(data.eventDates, 0, 160)
+      && hasValidStr(data.speakerName, 1, 160)
+      && hasValidStr(data.jobTitle, 0, 200)
+      && hasValidStr(data.company, 1, 200)
+      && hasValidStr(data.companyWebsite, 0, 500)
+      && hasValidStr(data.linkedinOrProfileUrl, 0, 500)
+      && hasValidStr(data.sessionTopic, 0, 300)
+      && hasValidStr(data.speakerRole, 0, 120)
+      && hasValidStr(data.country, 1, 60)
+      && hasValidStr(data.category, 1, 80)
+      && hasValidStr(data.seniorityTier, 0, 60)
+      && hasValidStr(data.source, 0, 160)
+      && hasValidStr(data.sourceUrl, 0, 500)
+      && hasValidStr(data.verificationMethod, 0, 80)
+      && hasValidStr(data.discoveredAt, 0, 64)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // ==================== COLLECTION MATCH BLOCKS ====================
+
+    // 1. User Workspace Master Gate Root
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update sync stats & profile metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'eventsSyncedCount', 'sponsorsSyncedCount',
+            'speakersSyncedCount', 'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+
+      // 2. User-Persisted Verified Events
+      match /events/{eventId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && hasMasterGate(userId);
+
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isValidTrackedEvent(incoming(), userId, eventId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMasterGate(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && isValidTrackedEvent(incoming(), userId, eventId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().eventId == existing().eventId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Edit or re-verify event details
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'category', 'format', 'country', 'city', 'dates',
+              'yearRange', 'organizer', 'website', 'speakersUrl', 'sponsorsUrl',
+              'brandFit', 'estimatedScale', 'source', 'lastSpeakerCrawlAt',
+              'lastSpeakerCrawlStatus', 'discoveredAt', 'lastVerifiedAt', 'updatedAt'
+            ])
+          )
+          && hasMasterGate(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(eventId)
+          && hasMasterGate(userId);
+      }
+
+      // 3. User-Persisted Verified Sponsors & Exhibitors
+      match /sponsors/{sponsorId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(sponsorId)
+          && hasMasterGate(userId);
+
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sponsorId)
+          && isValidTrackedSponsor(incoming(), userId, sponsorId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMasterGate(userId)
+          && hasParentEvent(userId, incoming().eventId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sponsorId)
+          && isValidTrackedSponsor(incoming(), userId, sponsorId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().sponsorId == existing().sponsorId
+          && incoming().eventId == existing().eventId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Cascade event metadata or update sponsor classification
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'eventName', 'eventWebsite', 'companyName', 'companyWebsite',
+              'role', 'country', 'category', 'relevanceTier', 'relevanceReason',
+              'isTechSolutionVendor', 'isPaidSponsor', 'vendorClassification',
+              'source', 'sourceUrl', 'verificationMethod', 'discoveredAt', 'updatedAt'
+            ])
+          )
+          && hasMasterGate(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(sponsorId)
+          && hasMasterGate(userId);
+      }
+
+      // 4. User-Persisted Verified Speakers
+      match /speakers/{speakerId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(speakerId)
+          && hasMasterGate(userId);
+
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(speakerId)
+          && isValidTrackedSpeaker(incoming(), userId, speakerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMasterGate(userId)
+          && hasParentEvent(userId, incoming().eventId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(speakerId)
+          && isValidTrackedSpeaker(incoming(), userId, speakerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().speakerId == existing().speakerId
+          && incoming().eventId == existing().eventId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Cascade event metadata or update speaker profile details
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'eventName', 'eventWebsite', 'eventDates', 'speakerName',
+              'jobTitle', 'company', 'companyWebsite', 'linkedinOrProfileUrl',
+              'sessionTopic', 'speakerRole', 'country', 'category',
+              'seniorityTier', 'source', 'sourceUrl', 'verificationMethod',
+              'discoveredAt', 'updatedAt'
+            ])
+          )
+          && hasMasterGate(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(speakerId)
+          && hasMasterGate(userId);
+      }
+    }
+  }
+}

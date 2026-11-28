@@ -1,0 +1,520 @@
+{
+  "entities": {
+    "UserWorkspaceProfile": {
+      "title": "UserWorkspaceProfile",
+      "description": "Authenticated user's persistent NexusOps vault root document acting as the Master Gate for all user-owned events, sponsors, and speakers.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public display name label for the workspace owner.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "eventsSyncedCount": {
+          "type": "number",
+          "description": "Count of cloud-persisted events."
+        },
+        "sponsorsSyncedCount": {
+          "type": "number",
+          "description": "Count of cloud-persisted sponsors."
+        },
+        "speakersSyncedCount": {
+          "type": "number",
+          "description": "Count of cloud-persisted speakers."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace profile was initialized."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest cloud sync."
+        }
+      },
+      "required": [
+        "ownerId",
+        "displayName",
+        "eventsSyncedCount",
+        "sponsorsSyncedCount",
+        "speakersSyncedCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrackedEvent": {
+      "title": "TrackedEvent",
+      "description": "A verified technology event persisted in the user's NexusOps cloud vault.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventId": {
+          "type": "string",
+          "description": "Stable event identifier matching the Firestore document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Official event name.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "category": {
+          "type": "string",
+          "description": "Technology event vertical category.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "format": {
+          "type": "string",
+          "description": "Event format type.",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "country": {
+          "type": "string",
+          "description": "Target APAC or MEA market country.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "city": {
+          "type": "string",
+          "description": "Host city.",
+          "maxLength": 120
+        },
+        "dates": {
+          "type": "string",
+          "description": "Confirmed or recurring event dates.",
+          "maxLength": 160
+        },
+        "yearRange": {
+          "type": "string",
+          "description": "Coverage year span.",
+          "maxLength": 40
+        },
+        "organizer": {
+          "type": "string",
+          "description": "Event organizer name.",
+          "maxLength": 200
+        },
+        "website": {
+          "type": "string",
+          "description": "Official event website URL.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "speakersUrl": {
+          "type": "string",
+          "description": "Optional official speakers directory URL.",
+          "maxLength": 500
+        },
+        "sponsorsUrl": {
+          "type": "string",
+          "description": "Optional official sponsors/exhibitors directory URL.",
+          "maxLength": 500
+        },
+        "brandFit": {
+          "type": "string",
+          "description": "Commercial brand fit for GTN and/or CTE.",
+          "enum": ["GTN", "CTE", "GTN & CTE"],
+          "maxLength": 20
+        },
+        "estimatedScale": {
+          "type": "string",
+          "description": "Estimated delegate and exhibitor scale.",
+          "maxLength": 200
+        },
+        "source": {
+          "type": "string",
+          "description": "Verification or ingestion source label.",
+          "maxLength": 160
+        },
+        "lastSpeakerCrawlAt": {
+          "type": "string",
+          "description": "ISO timestamp of last speaker crawl if applicable.",
+          "maxLength": 64
+        },
+        "lastSpeakerCrawlStatus": {
+          "type": "string",
+          "description": "Status message of last speaker crawl.",
+          "maxLength": 160
+        },
+        "discoveredAt": {
+          "type": "string",
+          "description": "ISO timestamp when event was first recorded.",
+          "maxLength": 64
+        },
+        "lastVerifiedAt": {
+          "type": "string",
+          "description": "ISO timestamp when event was last verified or updated.",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on document creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on latest mutation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "eventId",
+        "name",
+        "category",
+        "format",
+        "country",
+        "city",
+        "dates",
+        "yearRange",
+        "organizer",
+        "website",
+        "speakersUrl",
+        "sponsorsUrl",
+        "brandFit",
+        "estimatedScale",
+        "source",
+        "lastSpeakerCrawlAt",
+        "lastSpeakerCrawlStatus",
+        "discoveredAt",
+        "lastVerifiedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrackedSponsor": {
+      "title": "TrackedSponsor",
+      "description": "A verified event sponsor or exhibitor persisted in the user's NexusOps cloud vault.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sponsorId": {
+          "type": "string",
+          "description": "Stable sponsor identifier matching the Firestore document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventId": {
+          "type": "string",
+          "description": "Parent event identifier stored under /users/{userId}/events/{eventId}.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventName": {
+          "type": "string",
+          "description": "Official parent event name.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "eventWebsite": {
+          "type": "string",
+          "description": "Official parent event website URL.",
+          "maxLength": 500
+        },
+        "companyName": {
+          "type": "string",
+          "description": "Verified sponsor or exhibitor company name.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "companyWebsite": {
+          "type": "string",
+          "description": "Official corporate website URL.",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "description": "Sponsorship tier or exhibitor role.",
+          "maxLength": 160
+        },
+        "country": {
+          "type": "string",
+          "description": "Parent event country.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "category": {
+          "type": "string",
+          "description": "Parent event technology vertical.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "relevanceTier": {
+          "type": "string",
+          "description": "GTN/CTE commercial fit tier.",
+          "maxLength": 60
+        },
+        "relevanceReason": {
+          "type": "string",
+          "description": "Explanation of GTN/CTE fit.",
+          "maxLength": 400
+        },
+        "isTechSolutionVendor": {
+          "type": "boolean",
+          "description": "Whether the company is a B2B technology solution vendor."
+        },
+        "isPaidSponsor": {
+          "type": "boolean",
+          "description": "Whether the role represents a paid sponsor or exhibitor."
+        },
+        "vendorClassification": {
+          "type": "string",
+          "description": "Vendor commercial classification label.",
+          "maxLength": 120
+        },
+        "source": {
+          "type": "string",
+          "description": "Source label for the sponsor record.",
+          "maxLength": 160
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "Source proof URL.",
+          "maxLength": 500
+        },
+        "verificationMethod": {
+          "type": "string",
+          "description": "Verification method label.",
+          "maxLength": 80
+        },
+        "discoveredAt": {
+          "type": "string",
+          "description": "ISO timestamp when sponsor was recorded.",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on latest mutation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "sponsorId",
+        "eventId",
+        "eventName",
+        "eventWebsite",
+        "companyName",
+        "companyWebsite",
+        "role",
+        "country",
+        "category",
+        "relevanceTier",
+        "relevanceReason",
+        "isTechSolutionVendor",
+        "isPaidSponsor",
+        "vendorClassification",
+        "source",
+        "sourceUrl",
+        "verificationMethod",
+        "discoveredAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TrackedSpeaker": {
+      "title": "TrackedSpeaker",
+      "description": "A verified event speaker persisted in the user's NexusOps cloud vault.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "speakerId": {
+          "type": "string",
+          "description": "Stable speaker identifier matching the Firestore document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventId": {
+          "type": "string",
+          "description": "Parent event identifier stored under /users/{userId}/events/{eventId}.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eventName": {
+          "type": "string",
+          "description": "Official parent event name.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "eventWebsite": {
+          "type": "string",
+          "description": "Official parent event website URL.",
+          "maxLength": 500
+        },
+        "eventDates": {
+          "type": "string",
+          "description": "Parent event dates.",
+          "maxLength": 160
+        },
+        "speakerName": {
+          "type": "string",
+          "description": "Verified speaker full name.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "jobTitle": {
+          "type": "string",
+          "description": "Speaker job title.",
+          "maxLength": 200
+        },
+        "company": {
+          "type": "string",
+          "description": "Speaker employer or organization.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "companyWebsite": {
+          "type": "string",
+          "description": "Speaker organization website URL.",
+          "maxLength": 500
+        },
+        "linkedinOrProfileUrl": {
+          "type": "string",
+          "description": "Speaker profile or LinkedIn URL.",
+          "maxLength": 500
+        },
+        "sessionTopic": {
+          "type": "string",
+          "description": "Session or keynote topic.",
+          "maxLength": 300
+        },
+        "speakerRole": {
+          "type": "string",
+          "description": "Speaking role such as Keynote Speaker or Panelist.",
+          "maxLength": 120
+        },
+        "country": {
+          "type": "string",
+          "description": "Parent event country.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "category": {
+          "type": "string",
+          "description": "Parent event technology vertical.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "seniorityTier": {
+          "type": "string",
+          "description": "Speaker seniority tier.",
+          "maxLength": 60
+        },
+        "source": {
+          "type": "string",
+          "description": "Source label for the speaker record.",
+          "maxLength": 160
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "Source proof URL.",
+          "maxLength": 500
+        },
+        "verificationMethod": {
+          "type": "string",
+          "description": "Verification method label.",
+          "maxLength": 80
+        },
+        "discoveredAt": {
+          "type": "string",
+          "description": "ISO timestamp when speaker was recorded.",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on latest mutation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "speakerId",
+        "eventId",
+        "eventName",
+        "eventWebsite",
+        "eventDates",
+        "speakerName",
+        "jobTitle",
+        "company",
+        "companyWebsite",
+        "linkedinOrProfileUrl",
+        "sessionTopic",
+        "speakerRole",
+        "country",
+        "category",
+        "seniorityTier",
+        "source",
+        "sourceUrl",
+        "verificationMethod",
+        "discoveredAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspaceProfile" },
+      "description": "Master Gate root document for an authenticated NexusOps user's persistent cloud vault."
+    },
+    "/users/{userId}/events/{eventId}": {
+      "schema": { "$ref": "#/entities/TrackedEvent" },
+      "description": "User-persisted verified technology events that survive all future application updates and container restarts."
+    },
+    "/users/{userId}/sponsors/{sponsorId}": {
+      "schema": { "$ref": "#/entities/TrackedSponsor" },
+      "description": "User-persisted verified event sponsors and exhibitors linked to an event in the user's cloud vault."
+    },
+    "/users/{userId}/speakers/{speakerId}": {
+      "schema": { "$ref": "#/entities/TrackedSpeaker" },
+      "description": "User-persisted verified event speakers linked to an event in the user's cloud vault."
+    }
+  }
+}

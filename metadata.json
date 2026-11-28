@@ -1,0 +1,6 @@
+{
+  "name": "NexusOps — GTN & CTE Operations Platform",
+  "description": "Two-front B2B operations platform for Global Tech Nexus and CxO Tech Exchange — uniting sponsor acquisition, pitch decks, net-new TAL outreach, event logistics, and ROI analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
