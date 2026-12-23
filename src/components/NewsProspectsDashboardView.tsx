@@ -111,6 +111,8 @@ export const NewsProspectsDashboardView: React.FC<
 
   // Default EXCLUDES Vietnam, Saudi Arabia, and UAE; toggle lets user include them
   const [includeExtendedMarkets, setIncludeExtendedMarkets] = useState(false);
+  // Strict B2B Technology Solution Providers filter (vendors offering solutions to other enterprises)
+  const [techProvidersOnly, setTechProvidersOnly] = useState(false);
   const [selectedCategories, setSelectedCategories] = useState<string[]>([]);
   const [selectedCountries, setSelectedCountries] = useState<string[]>([]);
   const [signalFilter, setSignalFilter] = useState<"all" | "funding" | "news">(
@@ -166,6 +168,7 @@ export const NewsProspectsDashboardView: React.FC<
     try {
       const qs = new URLSearchParams({
         includeExtendedMarkets: String(includeExtendedMarkets),
+        techProvidersOnly: String(techProvidersOnly),
       });
       const res = await fetch(`/api/news-prospects/overview?${qs.toString()}`);
       if (!res.ok) return;
@@ -174,13 +177,14 @@ export const NewsProspectsDashboardView: React.FC<
     } finally {
       setLoadingOverview(false);
     }
-  }, [includeExtendedMarkets]);
+  }, [includeExtendedMarkets, techProvidersOnly]);
 
   const fetchProspects = useCallback(async () => {
     setLoadingList(true);
     try {
       const qs = new URLSearchParams({
         includeExtendedMarkets: String(includeExtendedMarkets),
+        techProvidersOnly: String(techProvidersOnly),
         categories:
           selectedCategories.length > 0 ? selectedCategories.join(",") : "All",
         countries:
@@ -199,6 +203,7 @@ export const NewsProspectsDashboardView: React.FC<
     }
   }, [
     includeExtendedMarkets,
+    techProvidersOnly,
     selectedCategories,
     selectedCountries,
     signalFilter,
@@ -389,6 +394,7 @@ export const NewsProspectsDashboardView: React.FC<
   const buildExportQueryString = () => {
     const qs = new URLSearchParams({
       includeExtendedMarkets: String(includeExtendedMarkets),
+      techProvidersOnly: String(techProvidersOnly),
       categories:
         selectedCategories.length > 0 ? selectedCategories.join(",") : "All",
       countries:
@@ -744,19 +750,53 @@ export const NewsProspectsDashboardView: React.FC<
             })}
           </div>
 
-          {/* Toggle to include Vietnam, Saudi Arabia & UAE (excluded by default) */}
-          <label className="inline-flex items-center gap-2.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-[13.5px] font-semibold text-slate-800 cursor-pointer select-none hover:bg-slate-100">
-            <input
-              type="checkbox"
-              checked={includeExtendedMarkets}
-              onChange={(e) => {
-                setIncludeExtendedMarkets(e.target.checked);
-                setPage(1);
-              }}
-              className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 cursor-pointer"
-            />
-            <span>Include Vietnam, Saudi Arabia &amp; UAE</span>
-          </label>
+          {/* Toggle filters */}
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[13.5px] font-semibold cursor-pointer select-none transition-colors ${
+                techProvidersOnly
+                  ? "border-emerald-400 bg-emerald-50 text-emerald-950"
+                  : "border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100"
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={techProvidersOnly}
+                onChange={(e) => {
+                  setTechProvidersOnly(e.target.checked);
+                  setPage(1);
+                }}
+                className="h-4 w-4 rounded border-slate-300 text-emerald-700 focus:ring-emerald-700 cursor-pointer"
+              />
+              <span>Tech Solution Providers Only</span>
+              {typeof overview?.techSolutionProvidersCount === "number" && (
+                <span
+                  className={`font-mono text-[12.5px] tabular-nums ${
+                    techProvidersOnly ? "text-emerald-800" : "text-slate-500"
+                  }`}
+                >
+                  {overview.techSolutionProvidersCount}
+                </span>
+              )}
+              <InfoTip
+                title="Tech Solution Providers Only"
+                text="Strictly shows B2B technology solution providers offering software, SaaS, cloud, data centre, cybersecurity, AI, MarTech, or enterprise FinTech infrastructure to other enterprises. Excludes VC funds, consumer lenders, banks, telcos, BPOs, institutes, event organizers, conglomerates, and consumer brands."
+              />
+            </label>
+
+            <label className="inline-flex items-center gap-2.5 rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-[13.5px] font-semibold text-slate-800 cursor-pointer select-none hover:bg-slate-100">
+              <input
+                type="checkbox"
+                checked={includeExtendedMarkets}
+                onChange={(e) => {
+                  setIncludeExtendedMarkets(e.target.checked);
+                  setPage(1);
+                }}
+                className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900 cursor-pointer"
+              />
+              <span>Include Vietnam, Saudi Arabia &amp; UAE</span>
+            </label>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
@@ -883,6 +923,13 @@ export const NewsProspectsDashboardView: React.FC<
                                 {item.latestSignalType}
                               </span>
                             )}
+                            {!techProvidersOnly &&
+                              item.isTechSolutionProvider === false &&
+                              item.vendorTypeLabel && (
+                                <span className="inline-flex items-center rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[11.5px] font-medium text-slate-600">
+                                  {item.vendorTypeLabel}
+                                </span>
+                              )}
                           </div>
                         </td>
 

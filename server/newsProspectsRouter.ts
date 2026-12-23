@@ -13,6 +13,7 @@ import {
   canonicalizeArticleUrl,
   csvEscapeNews,
   deleteNewsProspectById,
+  enrichNewsProspectRecord,
   exportNewsProspectsForSync,
   getCutoffDateForMonths,
   hydrateNewsProspectsFromCloud,
@@ -379,6 +380,8 @@ STRICT INCLUSION & EXCLUSION RULES (MANDATORY):
 7. "signalType" must be one of: "Startup Funding" | "Product Launch" | "Market Expansion" | "Strategic Partnership" | "Press Release" | "Enterprise News".
 8. Set "fundingAmount" ONLY if a funding round amount is explicitly printed in the headline (e.g. "$50M Series B", "$12M Seed"); otherwise "".
 9. Keep "summary" to 1 factual sentence strictly restating what the headline says.
+10. Set "isEnterpriseTechProvider" to true ONLY if this company strictly sells/offers B2B technology solutions (software, SaaS, cloud, data centre infrastructure, cybersecurity, enterprise AI/data platform, MarTech/CX software, or enterprise FinTech/payment infrastructure) to other enterprises. Set it to false for VC/investment funds, consumer lenders/BNPL/banks, telcos, BPOs, institutes/associations, event organizers, conglomerates, consumer apps/fashion/travel/agrifood, or agencies.
+11. Set "vendorTypeLabel" to "B2B Tech Solution Provider" when true, or a short label describing why it is not (e.g. "VC / Investment Fund", "Consumer Lender / Bank", "Telco / Conglomerate", "Non-B2B-Tech / Vertical") when false.
 
 Return ONLY valid JSON matching the schema.`;
 
@@ -413,6 +416,8 @@ Return ONLY valid JSON matching the schema.`;
                       signalType: { type: "string" },
                       fundingAmount: { type: "string" },
                       summary: { type: "string" },
+                      isEnterpriseTechProvider: { type: "boolean" },
+                      vendorTypeLabel: { type: "string" },
                     },
                     required: [
                       "idx",
@@ -421,6 +426,8 @@ Return ONLY valid JSON matching the schema.`;
                       "signalType",
                       "fundingAmount",
                       "summary",
+                      "isEnterpriseTechProvider",
+                      "vendorTypeLabel",
                     ],
                   },
                 },
@@ -473,6 +480,8 @@ Return ONLY valid JSON matching the schema.`;
       signalType?: string;
       fundingAmount?: string;
       summary?: string;
+      isEnterpriseTechProvider?: boolean;
+      vendorTypeLabel?: string;
     }>;
   }>(rawText, { items: [] });
 
@@ -483,6 +492,8 @@ Return ONLY valid JSON matching the schema.`;
     finalSignalType: NewsSignalType;
     fundingAmount: string;
     summary: string;
+    isTechSolutionProvider?: boolean;
+    vendorTypeLabel?: string;
   }> = [];
 
   for (const row of parsed.items || []) {
@@ -523,6 +534,11 @@ Return ONLY valid JSON matching the schema.`;
         ? String(row.fundingAmount || "").trim()
         : "",
       summary: String(row.summary || rss.title).trim(),
+      isTechSolutionProvider:
+        typeof row.isEnterpriseTechProvider === "boolean"
+          ? row.isEnterpriseTechProvider
+          : undefined,
+      vendorTypeLabel: String(row.vendorTypeLabel || "").trim() || undefined,
     });
   }
 
@@ -563,6 +579,8 @@ Return ONLY valid JSON matching the schema.`;
     signalType: c.finalSignalType,
     fundingAmount: c.fundingAmount,
     summary: c.summary,
+    isTechSolutionProvider: c.isTechSolutionProvider,
+    vendorTypeLabel: c.vendorTypeLabel,
   }));
 }
 
@@ -831,6 +849,8 @@ export function createNewsProspectsRouter(): express.Router {
     const includeExtended =
       String(req.query.includeExtendedMarkets || "false").toLowerCase() ===
       "true";
+    const techProvidersOnly =
+      String(req.query.techProvidersOnly || "false").toLowerCase() === "true";
     const activeMarkets: readonly string[] = includeExtended
       ? ALL_NEWS_MARKETS
       : DEFAULT_NEWS_MARKETS;
@@ -844,10 +864,16 @@ export function createNewsProspectsRouter(): express.Router {
     let totalCompanies = 0;
     let totalUniqueArticles = 0;
     let startupFundingCompanies = 0;
+    let techSolutionProvidersCount = 0;
 
-    for (const c of db.companies) {
-      countryCounts[c.country] = (countryCounts[c.country] || 0) + 1;
+    for (const rawComp of db.companies) {
+      const c = enrichNewsProspectRecord(rawComp);
+      if (!techProvidersOnly || c.isTechSolutionProvider) {
+        countryCounts[c.country] = (countryCounts[c.country] || 0) + 1;
+      }
       if (!activeMarkets.includes(c.country)) continue;
+      if (c.isTechSolutionProvider) techSolutionProvidersCount += 1;
+      if (techProvidersOnly && !c.isTechSolutionProvider) continue;
       totalCompanies += 1;
       totalUniqueArticles += c.articles.length;
       if (c.isStartupFunding) startupFundingCompanies += 1;
@@ -868,6 +894,7 @@ export function createNewsProspectsRouter(): express.Router {
       totalCompanies,
       totalUniqueArticles,
       startupFundingCompanies,
+      techSolutionProvidersCount,
       defaultMarkets: DEFAULT_NEWS_MARKETS,
       excludedByDefaultMarkets: EXCLUDED_BY_DEFAULT_MARKETS,
       allMarkets: ALL_NEWS_MARKETS,
@@ -887,6 +914,8 @@ export function createNewsProspectsRouter(): express.Router {
     const includeExtended =
       String(req.query.includeExtendedMarkets || "false").toLowerCase() ===
       "true";
+    const techProvidersOnly =
+      String(req.query.techProvidersOnly || "false").toLowerCase() === "true";
     const allowedMarkets: readonly string[] = includeExtended
       ? ALL_NEWS_MARKETS
       : DEFAULT_NEWS_MARKETS;
@@ -901,28 +930,31 @@ export function createNewsProspectsRouter(): express.Router {
       Math.max(10, parseInt(String(req.query.limit || "100"), 10) || 100)
     );
 
-    const filtered = db.companies.filter((c) => {
-      if (!allowedMarkets.includes(c.country)) return false;
-      if (countriesFilter.length > 0 && !countriesFilter.includes(c.country)) {
-        return false;
-      }
-      if (
-        categoriesFilter.length > 0 &&
-        !categoriesFilter.includes(c.category)
-      ) {
-        return false;
-      }
-      if (signalFilter === "funding" && !c.isStartupFunding) return false;
-      if (signalFilter === "news" && c.isStartupFunding) return false;
-      if (search) {
-        const articleHay = c.articles
-          .map((a) => `${a.title} ${a.publisher} ${a.fundingAmount || ""}`)
-          .join(" ");
-        const hay = `${c.companyName} ${c.companyWebsite || ""} ${c.category} ${c.country} ${c.latestSignalType} ${c.latestFundingAmount || ""} ${articleHay}`.toLowerCase();
-        if (!hay.includes(search)) return false;
-      }
-      return true;
-    });
+    const filtered = db.companies
+      .map((rawComp) => enrichNewsProspectRecord(rawComp))
+      .filter((c) => {
+        if (!allowedMarkets.includes(c.country)) return false;
+        if (techProvidersOnly && !c.isTechSolutionProvider) return false;
+        if (countriesFilter.length > 0 && !countriesFilter.includes(c.country)) {
+          return false;
+        }
+        if (
+          categoriesFilter.length > 0 &&
+          !categoriesFilter.includes(c.category)
+        ) {
+          return false;
+        }
+        if (signalFilter === "funding" && !c.isStartupFunding) return false;
+        if (signalFilter === "news" && c.isStartupFunding) return false;
+        if (search) {
+          const articleHay = c.articles
+            .map((a) => `${a.title} ${a.publisher} ${a.fundingAmount || ""}`)
+            .join(" ");
+          const hay = `${c.companyName} ${c.companyWebsite || ""} ${c.category} ${c.country} ${c.vendorTypeLabel || ""} ${c.latestSignalType} ${c.latestFundingAmount || ""} ${articleHay}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
 
     const total = filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -1017,6 +1049,8 @@ export function createNewsProspectsRouter(): express.Router {
     const includeExtended =
       String(req.query.includeExtendedMarkets || "false").toLowerCase() ===
       "true";
+    const techProvidersOnly =
+      String(req.query.techProvidersOnly || "false").toLowerCase() === "true";
     const allowedMarkets: readonly string[] = includeExtended
       ? ALL_NEWS_MARKETS
       : DEFAULT_NEWS_MARKETS;
@@ -1026,25 +1060,28 @@ export function createNewsProspectsRouter(): express.Router {
     const signalFilter = String(req.query.signal || "all").toLowerCase();
     const search = String(req.query.search || "").trim().toLowerCase();
 
-    const filtered = db.companies.filter((c) => {
-      if (!allowedMarkets.includes(c.country)) return false;
-      if (countriesFilter.length > 0 && !countriesFilter.includes(c.country)) {
-        return false;
-      }
-      if (
-        categoriesFilter.length > 0 &&
-        !categoriesFilter.includes(c.category)
-      ) {
-        return false;
-      }
-      if (signalFilter === "funding" && !c.isStartupFunding) return false;
-      if (signalFilter === "news" && c.isStartupFunding) return false;
-      if (search) {
-        const hay = `${c.companyName} ${c.companyWebsite || ""} ${c.category} ${c.country} ${c.latestSignalType} ${c.articles.map((a) => a.title).join(" ")}`.toLowerCase();
-        if (!hay.includes(search)) return false;
-      }
-      return true;
-    });
+    const filtered = db.companies
+      .map((rawComp) => enrichNewsProspectRecord(rawComp))
+      .filter((c) => {
+        if (!allowedMarkets.includes(c.country)) return false;
+        if (techProvidersOnly && !c.isTechSolutionProvider) return false;
+        if (countriesFilter.length > 0 && !countriesFilter.includes(c.country)) {
+          return false;
+        }
+        if (
+          categoriesFilter.length > 0 &&
+          !categoriesFilter.includes(c.category)
+        ) {
+          return false;
+        }
+        if (signalFilter === "funding" && !c.isStartupFunding) return false;
+        if (signalFilter === "news" && c.isStartupFunding) return false;
+        if (search) {
+          const hay = `${c.companyName} ${c.companyWebsite || ""} ${c.category} ${c.country} ${c.vendorTypeLabel || ""} ${c.latestSignalType} ${c.articles.map((a) => a.title).join(" ")}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
 
     const header = [
       "Company Name",

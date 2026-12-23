@@ -450,6 +450,8 @@ export interface NewsSponsorProspectItem {
   category: string;
   country: string;
   isStartupFunding: boolean;
+  isTechSolutionProvider?: boolean;
+  vendorTypeLabel?: string;
   latestFundingAmount?: string;
   latestSignalType: NewsSignalType;
   latestArticleDate: string;
@@ -462,6 +464,7 @@ export interface NewsProspectsOverview {
   totalCompanies: number;
   totalUniqueArticles: number;
   startupFundingCompanies: number;
+  techSolutionProvidersCount?: number;
   defaultMarkets: string[];
   excludedByDefaultMarkets: string[];
   allMarkets: string[];

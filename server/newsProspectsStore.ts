@@ -67,6 +67,8 @@ export interface NewsSponsorProspectRecord {
   category: NewsCategory;
   country: NewsMarket;
   isStartupFunding: boolean;
+  isTechSolutionProvider?: boolean;
+  vendorTypeLabel?: string;
   latestFundingAmount?: string;
   latestSignalType: NewsSignalType;
   latestArticleDate: string; // ISO string
@@ -285,6 +287,133 @@ export function isExcludedMediaOrGiantCompany(companyName: string): {
     };
   }
   return { excluded: false, reason: "" };
+}
+
+// Strict classifier: identifies genuine B2B Technology Solution Providers
+// offering software, SaaS, cloud, data centre, cybersecurity, AI, MarTech, or
+// enterprise FinTech infrastructure solutions to other enterprises.
+const NON_TECH_NAME_RULES: Array<{ re: RegExp; label: string }> = [
+  {
+    re: /\b(exito media|media concepts|events?\s+(?:group|media|concepts))\b/i,
+    label: "Event Organizer / Media",
+  },
+  {
+    re: /\b(sitara capital|kaya founders|unbound|vynn capital|ventures?|vc fund|capital partners|private equity)\b/i,
+    label: "VC / Investment Fund",
+  },
+  {
+    re: /\b(sans institute|arc singapore|sidec|mitsubishi research institute|university|polytechnic|foundation|association|council|ministry|department of)\b/i,
+    label: "Institute / Gov / Association",
+  },
+  {
+    re: /\b(moneyboxx|atome|finnable|perasure|salmon|fingular|neogrowth|crediblex|agibank|ab bank|inbank|du pay|akulaku|julo|tala|tabby|barq|salary hero|uangcermat|wasabicard|sapi|fina|7x|boost|comfi|longport)\b/i,
+    label: "Bank / Lender / Consumer Finance",
+  },
+  {
+    re: /\b(viettel|vnpt|altel|indosat|etisalat|globe business|alorica|telus digital|asticom|ericsson|agility|sembcorp|sk group|esr|abb|medtronic|philcare|aitrics|alibaba\.com|agencia comercial|cx lavender|caramelo studio|aya|maalexi|myca|30 sundays|bongda\.?dev|bongdata|carbonscape|etaily|axelspace|acti|thriwe|openlearning|igloo|genie health|supportninja|startale|populix|stryv)\b/i,
+    label: "Non-B2B-Tech / Conglomerate / Vertical",
+  },
+  {
+    re: /^du$/i,
+    label: "Telco / Non-Vendor",
+  },
+];
+
+const KNOWN_B2B_TECH_VENDOR_RE =
+  /\b(fractal|qualysec|qbit|khazna|cpx|quantumgate|black box|vertiv|tencent cloud|nexusguard|workday|aikido|infomina|xpower|ripik|matters\.?ai|ensign|noma|invoiceq|deep source|sentinelone|palo alto|veefin|visionx|corma|flexxon|equinix|crowdstrike|omniops|snowflake|fab erp|ntt data|meiro|ahnlab|shamrock|sygnia|semperis|dayone|onebyzero|8x8|maven lab|metisjean|zaperon|thales|core42|innov8tif|bdx|gupshup|nice cognigy|cognigy|appistoki|infrakey|group-ib|mantic|kaspersky|etfbook|yokogawa|tarabut|solvfast|toku|qnu labs|gaia|quantum heaps|fileai|empyrion|stellaria|jmr infotech|excelscale|tax star|stt gdc|itsec|zoho|onet solutions|coreweave|temenos|superleap|knitt|impress\.?ai|impress ai|mbanq|nextbank|straitsmicro|acrab|cloudmile|pqcee|tookitaki|srkk|simpleai|avelin|firmus|doo|data hits|synvo|flagright|airtrunk|digital realty|clink|finbox|tanium|amperity|pdg|princeton digital|clevertap|datalec|featherless|unifonic|rilian|matte|nava|axe finance|foxai|airwallex|circles|dtcpay|metacomp|aliro|confluent|endl|level\s?3ai|phaidra|fibr|mysa|torq|emudhra|trusting social|nitro commerce|knight fintech|wiz\.?ai|cercli|phablo|intella|iptp|vox ai|humain|sophos|vrtx|minitab|pine labs|ailytics|check point|xebo|lentra|peakflo|bonat|connect money|kavi global|alliex|1001|cmc|vega it)\b/i;
+
+const NON_TECH_CONTEXT_RULES: Array<{ re: RegExp; label: string }> = [
+  {
+    re: /\b(debut fund to invest|lead series [a-z] (?:and [a-z] )?investments|to support startups between|new sme financing fund|vc firm|venture capital firm)\b/i,
+    label: "VC / Investment Fund",
+  },
+  {
+    re: /\b(on-demand fashion|fashion business model|agrifoodtech|agribusiness|ai travel startup|football data platform|health care services|digital health care|patient deterioration prediction|medical device|rewards application|all-in-one rewards|ai-powered keyboard|personal context|consumer research engine|consumer financing volume|underbanked|digital credit access|instant credit access|loan product|working-capital facility|credit facility|installment option|financial health platform|subscription banking model|digital lending service|e-loan|sme financing|microfinance|bnpl|buy now pay later|mep equipment supply)\b/i,
+    label: "Non-B2B-Tech / Consumer / Finance",
+  },
+  {
+    re: /\b(telecommunications provider|global delivery network|workforce development initiatives|establish chapters across|it and ot training tracks|announced the \d+(?:st|nd|rd|th) .* summit|industrial transformation.*customer experience center|fuel stations|power manufacturing|cybersecurity and ai academy|cybersecurity students yearly)\b/i,
+    label: "Telco / BPO / Training / Event",
+  },
+];
+
+const POSITIVE_B2B_TECH_CONTEXT_RE =
+  /\b(b2b saas|enterprise software|enterprise ai|enterprise tech|saas platform|cloud platform|cloud infrastructure|cloud hosting|private cloud|sovereign cloud|sovereign ai|data cent(?:er|re)|cybersecurity|cyber security|agentic soc|\bsoc\b|\biam\b|\bedr\b|zero trust|pqc|post-quantum|devsecops|network security|threat intelligence|ransomware|crm platform|ai crm|cdp|marketing automation|martech|customer engagement|conversational ai|ai agents|multilingual ai|erp|hcm|observability|embedded finance infrastructure|embedded finance capabilities|payment infrastructure|payment platform|banking technology|ekyc|tax compliance|compliance platform|compliance framework|financial crime|data platform|analytics|speech intelligence|memory capabilities|ai infrastructure|ai cloud|ai gateway|ai-native|digital transformation solutions|automation solutions|software distribution|ai security|geospatial ai|industrial ai|agentic ai)\b/i;
+
+export function classifyNewsTechSolutionProvider(
+  record: Pick<
+    NewsSponsorProspectRecord,
+    | "companyName"
+    | "companyWebsite"
+    | "category"
+    | "articles"
+    | "isTechSolutionProvider"
+    | "vendorTypeLabel"
+  >
+): { isTechSolutionProvider: boolean; vendorTypeLabel: string } {
+  const name = String(record.companyName || "").trim();
+  const contextText = [
+    name,
+    ...(record.articles || []).map((a) => `${a.title || ""} ${a.summary || ""}`),
+  ].join(" ");
+
+  // 1. Hard deterministic exclusions first (always authoritative)
+  for (const rule of NON_TECH_NAME_RULES) {
+    if (rule.re.test(name)) {
+      return { isTechSolutionProvider: false, vendorTypeLabel: rule.label };
+    }
+  }
+
+  // Known pure B2B enterprise tech / cloud / data centre / cyber / AI / MarTech / fintech-infra vendors
+  if (KNOWN_B2B_TECH_VENDOR_RE.test(name)) {
+    return {
+      isTechSolutionProvider: true,
+      vendorTypeLabel: "B2B Tech Solution Provider",
+    };
+  }
+
+  // Check article context for clearly non-B2B-tech businesses (unless explicitly excluded above)
+  for (const rule of NON_TECH_CONTEXT_RULES) {
+    if (rule.re.test(contextText)) {
+      return { isTechSolutionProvider: false, vendorTypeLabel: rule.label };
+    }
+  }
+
+  // 2. Respect explicit AI classification if saved on the record
+  if (typeof record.isTechSolutionProvider === "boolean") {
+    return {
+      isTechSolutionProvider: record.isTechSolutionProvider,
+      vendorTypeLabel:
+        record.vendorTypeLabel?.trim() ||
+        (record.isTechSolutionProvider
+          ? "B2B Tech Solution Provider"
+          : "Non-B2B-Tech / Other"),
+    };
+  }
+
+  // 3. Fallback context classification for legacy/hydrated records
+  if (POSITIVE_B2B_TECH_CONTEXT_RE.test(contextText)) {
+    return {
+      isTechSolutionProvider: true,
+      vendorTypeLabel: "B2B Tech Solution Provider",
+    };
+  }
+
+  return {
+    isTechSolutionProvider: false,
+    vendorTypeLabel: "Non-B2B-Tech / Unclassified",
+  };
+}
+
+export function enrichNewsProspectRecord(
+  record: NewsSponsorProspectRecord
+): NewsSponsorProspectRecord {
+  const cls = classifyNewsTechSolutionProvider(record);
+  return {
+    ...record,
+    isTechSolutionProvider: cls.isTechSolutionProvider,
+    vendorTypeLabel: cls.vendorTypeLabel,
+  };
 }
 
 export const BLOCKED_COMPANY_WEBSITE_HOSTS = [
@@ -695,6 +824,8 @@ export interface IncomingVerifiedNewsEntry {
   signalType: NewsSignalType;
   fundingAmount?: string;
   summary: string;
+  isTechSolutionProvider?: boolean;
+  vendorTypeLabel?: string;
 }
 
 export function mergeVerifiedNewsProspects(
@@ -786,6 +917,14 @@ export function mergeVerifiedNewsProspects(
     };
 
     const existing = byKey.get(canonicalKey);
+    const provisionalClassification = classifyNewsTechSolutionProvider({
+      companyName,
+      companyWebsite: cleanCompanyWebsite,
+      category: item.category,
+      articles: [articleObj],
+      isTechSolutionProvider: item.isTechSolutionProvider,
+      vendorTypeLabel: item.vendorTypeLabel,
+    });
     if (!existing) {
       const record: NewsSponsorProspectRecord = {
         id: `nwp-${canonicalKey.slice(0, 32)}-${Date.now().toString(36).slice(-4)}`,
@@ -795,6 +934,8 @@ export function mergeVerifiedNewsProspects(
         category: item.category,
         country: item.country,
         isStartupFunding: item.signalType === "Startup Funding",
+        isTechSolutionProvider: provisionalClassification.isTechSolutionProvider,
+        vendorTypeLabel: provisionalClassification.vendorTypeLabel,
         ...(item.fundingAmount?.trim()
           ? { latestFundingAmount: item.fundingAmount.trim() }
           : {}),
