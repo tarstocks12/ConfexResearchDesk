@@ -17,6 +17,7 @@ import {
   RotateCcw,
   Globe,
   Mic,
+  Newspaper,
   Cloud,
 } from "lucide-react";
 import {
@@ -47,12 +48,15 @@ import { Front2RoiView } from "./components/Front2RoiView";
 import { TwoFrontGtmView } from "./components/TwoFrontGtmView";
 import { EventsIntelDashboardView } from "./components/EventsIntelDashboardView";
 import { EventsSpeakersDashboardView } from "./components/EventsSpeakersDashboardView";
+import { NewsProspectsDashboardView } from "./components/NewsProspectsDashboardView";
 import { CloudVaultStatusBar } from "./components/CloudVaultStatusBar";
 import { auth, signInWithGoogle, signOutUser } from "./lib/firebase";
 import {
   backupLocalChangesToCloud,
   CloudSyncStatus,
+  deleteCategoryRecordsFromCloud,
   deleteEventFromCloud,
+  deleteNewsProspectFromCloud,
   deleteSpeakerFromCloud,
   deleteSponsorFromCloud,
   deleteSponsorsBatchFromCloud,
@@ -104,6 +108,7 @@ export default function App() {
     eventsBackedUp: 0,
     sponsorsBackedUp: 0,
     speakersBackedUp: 0,
+    newsProspectsBackedUp: 0,
     lastSyncedAt: null,
     lastRestoredSummary: null,
   });
@@ -179,6 +184,7 @@ export default function App() {
           eventsBackedUp: 0,
           sponsorsBackedUp: 0,
           speakersBackedUp: 0,
+          newsProspectsBackedUp: 0,
           lastSyncedAt: null,
           lastRestoredSummary: null,
         });
@@ -256,6 +262,35 @@ export default function App() {
     [firebaseUser]
   );
 
+  const handleCloudDeleteCategoryRecords = useCallback(
+    async (
+      deletedEventIds: string[],
+      deletedSponsorIds: string[],
+      deletedSpeakerIds: string[]
+    ) => {
+      if (!firebaseUser) return;
+      try {
+        const nextStatus = await deleteCategoryRecordsFromCloud(
+          firebaseUser,
+          deletedEventIds,
+          deletedSponsorIds,
+          deletedSpeakerIds
+        );
+        setCloudStatus((prev) => ({
+          ...nextStatus,
+          lastRestoredSummary: prev.lastRestoredSummary,
+        }));
+      } catch (err) {
+        setCloudSyncError(
+          err instanceof Error
+            ? err.message
+            : "Cloud category delete sync failed."
+        );
+      }
+    },
+    [firebaseUser]
+  );
+
   const handleCloudClearEventSponsors = useCallback(
     async (deletedSponsorIds: string[]) => {
       if (!firebaseUser || deletedSponsorIds.length === 0) return;
@@ -305,6 +340,27 @@ export default function App() {
         const nextStatus = await deleteSpeakerFromCloud(
           firebaseUser,
           speakerId
+        );
+        setCloudStatus((prev) => ({
+          ...nextStatus,
+          lastRestoredSummary: prev.lastRestoredSummary,
+        }));
+      } catch (err) {
+        setCloudSyncError(
+          err instanceof Error ? err.message : "Cloud delete sync failed."
+        );
+      }
+    },
+    [firebaseUser]
+  );
+
+  const handleCloudDeleteNewsProspect = useCallback(
+    async (prospectId: string) => {
+      if (!firebaseUser) return;
+      try {
+        const nextStatus = await deleteNewsProspectFromCloud(
+          firebaseUser,
+          prospectId
         );
         setCloudStatus((prev) => ({
           ...nextStatus,
@@ -807,6 +863,7 @@ export default function App() {
       items: [
         { id: "events-intel", label: "Events & Sponsors", icon: Globe },
         { id: "events-speakers", label: "Events & Speakers", icon: Mic },
+        { id: "news-prospects", label: "News & PR Prospects", icon: Newspaper },
         { id: "projects", label: "Projects Hub", icon: FolderKanban },
         {
           id: "control",
@@ -1060,6 +1117,7 @@ export default function App() {
               onDeleteEventFromCloud={handleCloudDeleteEvent}
               onDeleteSponsorFromCloud={handleCloudDeleteSponsor}
               onClearEventSponsorsFromCloud={handleCloudClearEventSponsors}
+              onDeleteCategoryRecordsFromCloud={handleCloudDeleteCategoryRecords}
             />
           )}
 
@@ -1070,6 +1128,15 @@ export default function App() {
               onSendSpeakerToFront2={handleAddTalExecutives}
               onDeleteEventFromCloud={handleCloudDeleteEvent}
               onDeleteSpeakerFromCloud={handleCloudDeleteSpeaker}
+            />
+          )}
+
+          {activeNav === "news-prospects" && (
+            <NewsProspectsDashboardView
+              key={`news-prospects-${cloudHydrateVersion}`}
+              activeProject={activeProject}
+              onSendSponsorToFront1={handleAddSponsors}
+              onDeleteNewsProspectFromCloud={handleCloudDeleteNewsProspect}
             />
           )}
 

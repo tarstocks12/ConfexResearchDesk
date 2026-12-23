@@ -1,14 +1,14 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import * as XLSX from "xlsx";
 import {
-  TrackedTechEvent,
-  VerificationMethod,
+  type TrackedTechEvent,
+  type VerificationMethod,
   classifyTechVendorAndPaidStatus,
   csvEscape,
   getCanonicalBrandKey,
   isValidPublicHttpUrl,
   normalizeUrl,
-} from "./eventsIntelStore.js";
+} from "./eventsIntelStore.ts";
 
 const PRIMARY_MODEL = "gemini-4-hydrogen";
 const FALLBACK_MODEL = "gemini-3.1-flash-lite";

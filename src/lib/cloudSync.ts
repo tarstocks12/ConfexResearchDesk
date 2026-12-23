@@ -106,10 +106,40 @@ export interface CloudSpeakerRecord {
   discoveredAt: string;
 }
 
+export interface CloudNewsProspectArticle {
+  id: string;
+  title: string;
+  url: string;
+  publisher: string;
+  publisherUrl?: string;
+  publishedAt: string;
+  signalType: string;
+  fundingAmount?: string;
+  summary: string;
+  verifiedSource: string;
+}
+
+export interface CloudNewsProspectRecord {
+  id: string;
+  companyName: string;
+  companyWebsite?: string;
+  canonicalKey: string;
+  category: string;
+  country: string;
+  isStartupFunding: boolean;
+  latestFundingAmount?: string;
+  latestSignalType: string;
+  latestArticleDate: string;
+  articles: CloudNewsProspectArticle[];
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface CloudSyncStatus {
   eventsBackedUp: number;
   sponsorsBackedUp: number;
   speakersBackedUp: number;
+  newsProspectsBackedUp: number;
   lastSyncedAt: string | null;
   lastRestoredSummary: string | null;
 }
@@ -121,6 +151,7 @@ interface CloudIndexCache {
   eventHashes: Map<string, string>;
   sponsorHashes: Map<string, string>;
   speakerHashes: Map<string, string>;
+  newsProspectHashes: Map<string, string>;
 }
 
 let cloudCache: CloudIndexCache | null = null;
@@ -133,6 +164,7 @@ function ensureCache(uid: string): CloudIndexCache {
       eventHashes: new Map(),
       sponsorHashes: new Map(),
       speakerHashes: new Map(),
+      newsProspectHashes: new Map(),
     };
   }
   return cloudCache;
@@ -253,9 +285,52 @@ function buildSpeakerPayload(uid: string, spk: CloudSpeakerRecord) {
   };
 }
 
+function buildNewsProspectPayload(uid: string, np: CloudNewsProspectRecord) {
+  const prospectId = sanitizeFirestoreId(np.id, "nwp");
+  const safeArticles = (Array.isArray(np.articles) ? np.articles : [])
+    .slice(0, 25)
+    .map((a) => ({
+      id: boundStr(a.id, 120, "art"),
+      title: boundStr(a.title, 320, "Article"),
+      url: boundStr(a.url, 600, "https://news.google.com"),
+      publisher: boundStr(a.publisher, 120, "Verified News"),
+      publisherUrl: boundStr(a.publisherUrl, 400, ""),
+      publishedAt: boundStr(a.publishedAt, 64, new Date().toISOString()),
+      signalType: boundStr(a.signalType, 60, "Enterprise News"),
+      fundingAmount: boundStr(a.fundingAmount, 80, ""),
+      summary: boundStr(a.summary, 320, ""),
+      verifiedSource: boundStr(a.verifiedSource, 80, "Google News RSS Verified"),
+    }));
+  return {
+    docId: prospectId,
+    fields: {
+      ownerId: uid,
+      prospectId,
+      companyName: boundStr(np.companyName, 200, "Vendor"),
+      companyWebsite: boundStr(np.companyWebsite, 500, ""),
+      canonicalKey: boundStr(np.canonicalKey || prospectId, 160, prospectId),
+      category: boundStr(np.category, 80, "Enterprise Technology"),
+      country: boundStr(np.country, 60, "India"),
+      isStartupFunding: Boolean(np.isStartupFunding),
+      latestFundingAmount: boundStr(np.latestFundingAmount, 120, ""),
+      latestSignalType: boundStr(np.latestSignalType, 60, "Enterprise News"),
+      latestArticleDate: boundStr(np.latestArticleDate, 64, ""),
+      articles: safeArticles,
+    },
+  };
+}
+
 function hashObject(obj: Record<string, unknown>): string {
   const keys = Object.keys(obj).sort();
-  return keys.map((k) => `${k}=${String(obj[k] ?? "")}`).join("|");
+  return keys
+    .map((k) => {
+      const val = obj[k];
+      if (Array.isArray(val) || (val && typeof val === "object")) {
+        return `${k}=${JSON.stringify(val)}`;
+      }
+      return `${k}=${String(val ?? "")}`;
+    })
+    .join("|");
 }
 
 async function ensureMasterGateProfile(
@@ -651,9 +726,56 @@ export async function hydrateAndSyncWithCloud(
     handleFirestoreError(error, OperationType.LIST, speakersPath);
   }
 
+  // 3b. Read persisted News & PR Sponsor Prospects
+  const newsProspectsPath = `users/${uid}/newsProspects`;
+  const cloudNewsProspects: CloudNewsProspectRecord[] = [];
+  try {
+    const newsQuery = query(
+      collection(db, "users", uid, "newsProspects"),
+      where("ownerId", "==", uid)
+    );
+    const snap = await getDocs(newsQuery);
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      const rawArticles = Array.isArray(d.articles) ? d.articles : [];
+      if (rawArticles.length === 0) return;
+      const rec: CloudNewsProspectRecord = {
+        id: String(d.prospectId || docSnap.id),
+        companyName: String(d.companyName || ""),
+        ...(d.companyWebsite ? { companyWebsite: String(d.companyWebsite) } : {}),
+        canonicalKey: String(d.canonicalKey || docSnap.id),
+        category: String(d.category || "Enterprise Technology"),
+        country: String(d.country || "India"),
+        isStartupFunding: Boolean(d.isStartupFunding),
+        ...(d.latestFundingAmount
+          ? { latestFundingAmount: String(d.latestFundingAmount) }
+          : {}),
+        latestSignalType: String(d.latestSignalType || "Enterprise News"),
+        latestArticleDate: String(d.latestArticleDate || ""),
+        articles: rawArticles.map((a: Record<string, unknown>) => ({
+          id: String(a.id || ""),
+          title: String(a.title || ""),
+          url: String(a.url || ""),
+          publisher: String(a.publisher || "Verified News"),
+          ...(a.publisherUrl ? { publisherUrl: String(a.publisherUrl) } : {}),
+          publishedAt: String(a.publishedAt || ""),
+          signalType: String(a.signalType || "Enterprise News"),
+          ...(a.fundingAmount ? { fundingAmount: String(a.fundingAmount) } : {}),
+          summary: String(a.summary || ""),
+          verifiedSource: String(a.verifiedSource || "Google News RSS Verified"),
+        })),
+      };
+      cloudNewsProspects.push(rec);
+      const { docId, fields } = buildNewsProspectPayload(uid, rec);
+      cache.newsProspectHashes.set(docId, hashObject(fields));
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, newsProspectsPath);
+  }
+
   // 4. Additively restore all cloud records into the running Express server
   let restoredCount = 0;
-  let lastRestoredSummary: string | null = null;
+  let lastRestoredSummaryParts: string[] = [];
   if (
     cloudEvents.length > 0 ||
     cloudSponsors.length > 0 ||
@@ -678,12 +800,39 @@ export async function hydrateAndSyncWithCloud(
       const evR = (hData.eventsRestored || 0) + (hData.eventsUpdated || 0);
       const spR = hData.sponsorsRestored || 0;
       const spkR = hData.speakersRestored || 0;
-      restoredCount = evR + spR + spkR;
-      if (restoredCount > 0) {
-        lastRestoredSummary = `Restored ${evR} event(s), ${spR} sponsor(s), ${spkR} speaker(s) from Cloud Vault`;
+      restoredCount += evR + spR + spkR;
+      if (evR + spR + spkR > 0) {
+        lastRestoredSummaryParts.push(
+          `${evR} event(s), ${spR} sponsor(s), ${spkR} speaker(s)`
+        );
       }
     }
   }
+
+  if (cloudNewsProspects.length > 0) {
+    const npHydrateRes = await fetch("/api/news-prospects/sync-hydrate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        companies: cloudNewsProspects,
+      }),
+    });
+    if (npHydrateRes.ok) {
+      const npData = (await npHydrateRes.json()) as {
+        companiesRestored?: number;
+      };
+      const npR = npData.companiesRestored || 0;
+      if (npR > 0) {
+        restoredCount += npR;
+        lastRestoredSummaryParts.push(`${npR} news/PR prospect(s)`);
+      }
+    }
+  }
+
+  const lastRestoredSummary =
+    lastRestoredSummaryParts.length > 0
+      ? `Restored ${lastRestoredSummaryParts.join(", ")} from Cloud Vault`
+      : null;
 
   // 5. Immediately push any local unsynced changes up to Firestore
   const backupStatus = await backupLocalChangesToCloud(user);
@@ -899,6 +1048,77 @@ export async function backupLocalChangesToCloud(
     }
   }
 
+  // Phase D: Commit all new or changed News & PR Sponsor Prospects
+  try {
+    const npExportRes = await fetch("/api/news-prospects/sync-export");
+    if (npExportRes.ok) {
+      const npExported = (await npExportRes.json()) as {
+        companies?: CloudNewsProspectRecord[];
+      };
+      const npWrites: Array<{
+        docId: string;
+        isUpdate: boolean;
+        fields: ReturnType<typeof buildNewsProspectPayload>["fields"];
+        hash: string;
+      }> = [];
+      for (const np of npExported.companies || []) {
+        if (!Array.isArray(np.articles) || np.articles.length === 0) continue;
+        const { docId, fields } = buildNewsProspectPayload(uid, np);
+        if (fields.articles.length === 0) continue;
+        const hash = hashObject(fields);
+        const existingHash = cache.newsProspectHashes.get(docId);
+        if (existingHash === hash) continue;
+        npWrites.push({
+          docId,
+          isUpdate: existingHash !== undefined,
+          fields,
+          hash,
+        });
+      }
+      for (let i = 0; i < npWrites.length; i += CHUNK_SIZE) {
+        const slice = npWrites.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const item of slice) {
+          const ref = doc(db, "users", uid, "newsProspects", item.docId);
+          if (item.isUpdate) {
+            const {
+              ownerId: _o,
+              prospectId: _p,
+              ...mutableFields
+            } = item.fields;
+            batch.update(ref, {
+              ...mutableFields,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(ref, {
+              ...item.fields,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        try {
+          await batch.commit();
+          for (const item of slice) {
+            cache.newsProspectHashes.set(item.docId, item.hash);
+          }
+        } catch (error) {
+          handleFirestoreError(
+            error,
+            OperationType.WRITE,
+            `users/${uid}/newsProspects`
+          );
+        }
+      }
+    }
+  } catch (err) {
+    // Surface Firestore errors while keeping non-fatal fetch errors contained
+    if (err instanceof Error && /permission|quota|firestore/i.test(err.message)) {
+      throw err;
+    }
+  }
+
   const totalWrites =
     eventWrites.length + sponsorWrites.length + speakerWrites.length;
 
@@ -914,6 +1134,7 @@ export async function backupLocalChangesToCloud(
     eventsBackedUp: cache.eventHashes.size,
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
+    newsProspectsBackedUp: cache.newsProspectHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
@@ -988,6 +1209,7 @@ export async function deleteEventFromCloud(
     eventsBackedUp: cache.eventHashes.size,
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
+    newsProspectsBackedUp: cache.newsProspectHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
@@ -1028,6 +1250,7 @@ export async function deleteSponsorsBatchFromCloud(
     eventsBackedUp: cache.eventHashes.size,
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
+    newsProspectsBackedUp: cache.newsProspectHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
@@ -1068,6 +1291,115 @@ export async function deleteSpeakerFromCloud(
     eventsBackedUp: cache.eventHashes.size,
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
+    newsProspectsBackedUp: cache.newsProspectHashes.size,
+    lastSyncedAt: new Date().toISOString(),
+    lastRestoredSummary: null,
+  };
+}
+
+/**
+ * Permanently deletes all events, sponsors, and speakers belonging to deleted category buckets from Cloud Firestore Vault.
+ */
+export async function deleteCategoryRecordsFromCloud(
+  user: User,
+  deletedEventIds: string[],
+  deletedSponsorIds: string[],
+  deletedSpeakerIds: string[]
+): Promise<CloudSyncStatus> {
+  const uid = user.uid;
+  const cache = ensureCache(uid);
+  const CHUNK_SIZE = 320;
+
+  for (let i = 0; i < deletedSponsorIds.length; i += CHUNK_SIZE) {
+    const slice = deletedSponsorIds.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const rawId of slice) {
+      batch.delete(doc(db, "users", uid, "sponsors", sanitizeFirestoreId(rawId, "sp")));
+    }
+    try {
+      await batch.commit();
+      for (const rawId of slice) {
+        cache.sponsorHashes.delete(sanitizeFirestoreId(rawId, "sp"));
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${uid}/sponsors`);
+    }
+  }
+
+  for (let i = 0; i < deletedSpeakerIds.length; i += CHUNK_SIZE) {
+    const slice = deletedSpeakerIds.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const rawId of slice) {
+      batch.delete(doc(db, "users", uid, "speakers", sanitizeFirestoreId(rawId, "spk")));
+    }
+    try {
+      await batch.commit();
+      for (const rawId of slice) {
+        cache.speakerHashes.delete(sanitizeFirestoreId(rawId, "spk"));
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${uid}/speakers`);
+    }
+  }
+
+  for (let i = 0; i < deletedEventIds.length; i += CHUNK_SIZE) {
+    const slice = deletedEventIds.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const rawId of slice) {
+      batch.delete(doc(db, "users", uid, "events", sanitizeFirestoreId(rawId, "evt")));
+    }
+    try {
+      await batch.commit();
+      for (const rawId of slice) {
+        cache.eventHashes.delete(sanitizeFirestoreId(rawId, "evt"));
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.DELETE, `users/${uid}/events`);
+    }
+  }
+
+  await ensureMasterGateProfile(user, {
+    events: cache.eventHashes.size,
+    sponsors: cache.sponsorHashes.size,
+    speakers: cache.speakerHashes.size,
+  });
+
+  return {
+    eventsBackedUp: cache.eventHashes.size,
+    sponsorsBackedUp: cache.sponsorHashes.size,
+    speakersBackedUp: cache.speakerHashes.size,
+    newsProspectsBackedUp: cache.newsProspectHashes.size,
+    lastSyncedAt: new Date().toISOString(),
+    lastRestoredSummary: null,
+  };
+}
+
+/**
+ * Permanently deletes a News & PR sponsor prospect from Cloud Firestore Vault.
+ */
+export async function deleteNewsProspectFromCloud(
+  user: User,
+  prospectId: string
+): Promise<CloudSyncStatus> {
+  const uid = user.uid;
+  const cache = ensureCache(uid);
+  const docId = sanitizeFirestoreId(prospectId, "nwp");
+  try {
+    await deleteDoc(doc(db, "users", uid, "newsProspects", docId));
+    cache.newsProspectHashes.delete(docId);
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.DELETE,
+      `users/${uid}/newsProspects/${docId}`
+    );
+  }
+
+  return {
+    eventsBackedUp: cache.eventHashes.size,
+    sponsorsBackedUp: cache.sponsorHashes.size,
+    speakersBackedUp: cache.speakerHashes.size,
+    newsProspectsBackedUp: cache.newsProspectHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };

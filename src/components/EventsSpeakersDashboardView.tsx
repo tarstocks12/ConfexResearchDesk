@@ -23,6 +23,7 @@ import {
   Play,
   Link2,
   Trash2,
+  Copy,
 } from "lucide-react";
 import {
   OpsProject,
@@ -33,6 +34,7 @@ import {
   VerificationMethod,
 } from "../types/platform";
 import { postJson } from "../lib/api";
+import { copyCsvEndpointForGoogleSheets } from "../lib/copyForSheets";
 import { notifyCloudDataChanged } from "../lib/cloudSync";
 import { InfoTip } from "./InfoTip";
 import { MultiSelectDropdown } from "./MultiSelectDropdown";
@@ -719,7 +721,10 @@ export const EventsSpeakersDashboardView: React.FC<
     });
   };
 
-  const handleExportCsv = () => {
+  const [copyingSheets, setCopyingSheets] = useState(false);
+  const [copiedSheets, setCopiedSheets] = useState(false);
+
+  const buildExportQueryString = () => {
     const params =
       activeTab === "by-event"
         ? new URLSearchParams({
@@ -733,7 +738,36 @@ export const EventsSpeakersDashboardView: React.FC<
             categories: tab2Categories.join(","),
             seniority: tab2Seniority,
           });
-    window.location.href = `/api/events-intel/export-speakers?${params.toString()}`;
+    return params.toString();
+  };
+
+  const handleExportCsv = () => {
+    window.location.href = `/api/events-intel/export-speakers?${buildExportQueryString()}`;
+  };
+
+  const handleCopyForSheets = async () => {
+    setCopyingSheets(true);
+    try {
+      const { rowCount } = await copyCsvEndpointForGoogleSheets(
+        `/api/events-intel/export-speakers?${buildExportQueryString()}`
+      );
+      setCopiedSheets(true);
+      setStatusNotice({
+        type: "success",
+        text: `Copied ${rowCount.toLocaleString()} row${rowCount === 1 ? "" : "s"} for Google Sheets — press Ctrl+V (Cmd+V) in a sheet to paste.`,
+      });
+      setTimeout(() => setCopiedSheets(false), 2500);
+    } catch (err) {
+      setStatusNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Could not copy table for Google Sheets.",
+      });
+    } finally {
+      setCopyingSheets(false);
+    }
   };
 
   const countries = overview?.countries || [
@@ -874,6 +908,26 @@ export const EventsSpeakersDashboardView: React.FC<
           >
             <Radar className={`h-4 w-4 ${job?.running ? "animate-spin" : ""}`} />
             {job?.running ? "Live-Verifying Speakers..." : "Multi-Event Sweep"}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyForSheets()}
+            disabled={copyingSheets}
+            className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-[14px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+              copiedSheets
+                ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            {copyingSheets ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : copiedSheets ? (
+              <Check className="h-4 w-4 text-emerald-700" />
+            ) : (
+              <Copy className="h-4 w-4" />
+            )}
+            {copiedSheets ? "Copied!" : "Copy for Google Sheets"}
           </button>
 
           <button

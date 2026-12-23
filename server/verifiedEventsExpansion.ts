@@ -1,4 +1,4 @@
-import type { TrackedTechEvent } from "./eventsIntelStore.js";
+import type { TrackedTechEvent } from "./eventsIntelStore.ts";
 
 export const EXPANDED_VERIFIED_REAL_EVENTS: TrackedTechEvent[] = [
   {

@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import { EXPANDED_VERIFIED_REAL_EVENTS } from "./verifiedEventsExpansion.js";
+import { EXPANDED_VERIFIED_REAL_EVENTS } from "./verifiedEventsExpansion.ts";
 
 export const TARGET_COUNTRIES = [
   "India",
@@ -49,6 +49,8 @@ export type ScanWindowPreset =
   | "next-2m"
   | "next-3m"
   | "next-6m"
+  | "prev-6-next-6"
+  | "relative-months"
   | "custom";
 
 export interface ScanDateWindow {
@@ -62,6 +64,8 @@ export type VerificationMethod =
   | "Official Event Page Crawl"
   | "Google Search Grounded"
   | "Manual Entry / CSV";
+
+export type EventVerificationStatus = "verified" | "unverified";
 
 export interface TrackedTechEvent {
   id: string;
@@ -79,11 +83,418 @@ export interface TrackedTechEvent {
   brandFit: BrandRelevance;
   estimatedScale: string;
   source: string;
+  verificationStatus?: EventVerificationStatus;
+  verificationReason?: string;
   lastSpeakerCrawlAt?: string;
   lastSpeakerCrawlStatus?: string;
   discoveredAt: string;
   lastVerifiedAt: string;
   userManaged?: boolean;
+}
+
+const GENERIC_ORGANIZER_HOSTS = new Set<string>([
+  "w.media",
+  "tradepassglobal.com",
+  "exito-e.com",
+  "tresconglobal.com",
+  "informa.com",
+  "informatech.com",
+  "terrapinn.com",
+  "closerstillmedia.com",
+  "idc.com",
+  "event.idc.com",
+  "gartner.com",
+  "tahaluf.com",
+  "dwtc.com",
+  "difc.ae",
+  "nasscom.in",
+  "dsci.in",
+  "sgtech.org.sg",
+  "pikom.org.my",
+  "vinasa.org.vn",
+  "mdec.my",
+  "imda.gov.sg",
+  "meity.gov.in",
+  "cio.com",
+  "computerworld.com",
+  "techrepublic.com",
+  "dqindia.com",
+  "expresscomputer.in",
+  "cxo.media",
+  "cio-asia.com",
+  "enterpriseitworld.com",
+  "etedge-insights.com",
+  "economictimes.indiatimes.com",
+  "timesofindia.indiatimes.com",
+  "forbes.com",
+  "forrester.com",
+  "mckinsey.com",
+  "deloitte.com",
+  "pwc.com",
+  "ey.com",
+  "kpmg.com",
+  "accenture.com",
+]);
+
+const GENERIC_LISTING_PATHS = new Set<string>([
+  "",
+  "/",
+  "/home",
+  "/en",
+  "/events",
+  "/event",
+  "/summits",
+  "/summit",
+  "/conferences",
+  "/conference",
+  "/upcoming-events",
+  "/all-events",
+  "/calendar",
+  "/schedule",
+]);
+
+const VERIFICATION_STOP_WORDS = new Set<string>([
+  "the",
+  "and",
+  "for",
+  "with",
+  "of",
+  "in",
+  "at",
+  "by",
+  "to",
+  "summit",
+  "conference",
+  "expo",
+  "forum",
+  "festival",
+  "convention",
+  "congress",
+  "edition",
+  "series",
+  "asia",
+  "apac",
+  "asean",
+  "sea",
+  "mena",
+  "mea",
+  "middle",
+  "east",
+  "global",
+  "international",
+  "world",
+  "annual",
+  "national",
+  "india",
+  "singapore",
+  "indonesia",
+  "malaysia",
+  "philippines",
+  "vietnam",
+  "saudi",
+  "arabia",
+  "uae",
+  "dubai",
+  "riyadh",
+  "mumbai",
+  "bengaluru",
+  "bangalore",
+  "delhi",
+  "jakarta",
+  "kuala",
+  "lumpur",
+  "manila",
+  "hanoi",
+  "tech",
+  "technology",
+  "digital",
+  "enterprise",
+  "official",
+  "event",
+  "events",
+  "organizer",
+  "2024",
+  "2025",
+  "2026",
+  "2027",
+  "2028",
+]);
+
+function normalizeHostForCheck(rawUrl: string): {
+  host: string;
+  pathname: string;
+  search: string;
+} | null {
+  try {
+    const parsed = new URL(normalizeUrl(rawUrl));
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return {
+      host: parsed.hostname.replace(/^www\./, "").toLowerCase(),
+      pathname: (parsed.pathname || "/").replace(/\/+$/, "").toLowerCase() || "/",
+      search: parsed.search || "",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isDedicatedEventDeepUrl(rawUrl?: string): boolean {
+  if (!rawUrl) return false;
+  const clean = normalizeUrl(rawUrl);
+  if (!isValidPublicHttpUrl(clean)) return false;
+  const info = normalizeHostForCheck(clean);
+  if (!info) return false;
+  if (GENERIC_LISTING_PATHS.has(info.pathname) && !info.search) return false;
+  const isKnownOrganizer = [...GENERIC_ORGANIZER_HOSTS].some(
+    (h) => info.host === h || info.host.endsWith(`.${h}`)
+  );
+  // A non-listing deep path (e.g. /event/aiss-2026 or /cyber-revolution-india) counts as a specific event page
+  if (isKnownOrganizer) {
+    return !GENERIC_LISTING_PATHS.has(info.pathname);
+  }
+  return true;
+}
+
+export function evaluateEventWebsiteVerification(
+  evt: Pick<
+    TrackedTechEvent,
+    "name" | "website" | "organizer" | "sponsorsUrl" | "speakersUrl" | "source"
+  >
+): { status: EventVerificationStatus; reason: string } {
+  const cleanUrl = normalizeUrl(evt.website || "");
+  if (!isValidPublicHttpUrl(cleanUrl)) {
+    if (isDedicatedEventDeepUrl(evt.sponsorsUrl) || isDedicatedEventDeepUrl(evt.speakersUrl)) {
+      return { status: "verified", reason: "" };
+    }
+    return {
+      status: "unverified",
+      reason: "Missing valid official event website URL.",
+    };
+  }
+
+  const info = normalizeHostForCheck(cleanUrl);
+  if (!info) {
+    return {
+      status: "unverified",
+      reason: "Invalid official event website URL.",
+    };
+  }
+
+  const hasDeepOverride =
+    isDedicatedEventDeepUrl(evt.sponsorsUrl) ||
+    isDedicatedEventDeepUrl(evt.speakersUrl);
+
+  const isKnownGenericHost = [...GENERIC_ORGANIZER_HOSTS].some(
+    (h) => info.host === h || info.host.endsWith(`.${h}`)
+  );
+
+  // 1. Known generic organizer / publisher / association / gov root homepage or generic listing path
+  if (isKnownGenericHost && GENERIC_LISTING_PATHS.has(info.pathname) && !info.search) {
+    if (hasDeepOverride) {
+      return { status: "verified", reason: "" };
+    }
+    return {
+      status: "unverified",
+      reason: `Generic organizer website (${info.host}) — add the exact event page URL to verify.`,
+    };
+  }
+
+  // 2. Any bare root homepage whose host matches the organizer name rather than the event name
+  if (info.pathname === "/" && !info.search) {
+    const cleanOrg = String(evt.organizer || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ");
+    const orgTokens = cleanOrg
+      .split(/\s+/)
+      .filter((t) => t.length >= 4 && !VERIFICATION_STOP_WORDS.has(t));
+
+    const hostCore = info.host.replace(/[^a-z0-9]/g, "");
+    const allEventTokens = String(evt.name || "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, " ")
+      .split(/\s+/)
+      .filter((t) => t.length >= 3 && !VERIFICATION_STOP_WORDS.has(t));
+
+    // Check if the host itself is clearly a dedicated single-event site (contains event-specific phrase/brand)
+    const eventOnlyTokens = allEventTokens.filter(
+      (t) => !orgTokens.includes(t)
+    );
+    const allEventMatchedCount = allEventTokens.filter((tok) =>
+      hostCore.includes(tok)
+    ).length;
+    const hostLooksLikeDedicatedEvent =
+      /(summit|expo|conclave|festival|congress|symposium)/i.test(info.host) ||
+      info.host.startsWith("opensource") ||
+      (allEventTokens.length > 0 &&
+        orgTokens.length > 0 &&
+        allEventMatchedCount >= 1 &&
+        info.host.replace(/\.[a-z.]+$/, "").replace(/[^a-z0-9]/g, "") ===
+          allEventTokens[0]);
+
+    const orgMatchesHost = orgTokens.some((tok) => hostCore.includes(tok));
+    const eventMatchesHost = eventOnlyTokens.some((tok) =>
+      hostCore.includes(tok)
+    );
+    const organizerIsGenericWord =
+      !evt.organizer ||
+      /^(official event organizer|unknown|various|n\/a)$/i.test(
+        evt.organizer.trim()
+      );
+
+    // Also avoid flagging when host matches 2+ tokens of the event name directly (e.g. bsidesbangalore.in, opensourceindia.in, saudicloud.sa)
+    const strongEventHostMatch =
+      allEventMatchedCount >= 2 ||
+      (eventOnlyTokens.length === 0 && allEventTokens.length >= 1 && allEventMatchedCount >= 1);
+
+    if (
+      !organizerIsGenericWord &&
+      orgMatchesHost &&
+      !eventMatchesHost &&
+      !hostLooksLikeDedicatedEvent &&
+      !strongEventHostMatch &&
+      eventOnlyTokens.length > 0
+    ) {
+      if (hasDeepOverride) {
+        return { status: "verified", reason: "" };
+      }
+      return {
+        status: "unverified",
+        reason: `Generic organizer homepage (${info.host}) — add the exact event page URL to verify.`,
+      };
+    }
+  }
+
+  // 3. Respect explicit "Unverified" discovery source tag when no deep override exists
+  if (
+    /^unverified\b/i.test(String(evt.source || "").trim()) &&
+    !hasDeepOverride
+  ) {
+    return {
+      status: "unverified",
+      reason: "Exact event website could not be live-verified during discovery.",
+    };
+  }
+
+  return { status: "verified", reason: "" };
+}
+
+const MONTH_INDEX: Record<string, number> = {
+  jan: 0, january: 0,
+  feb: 1, february: 1,
+  mar: 2, march: 2,
+  apr: 3, april: 3,
+  may: 4,
+  jun: 5, june: 5,
+  jul: 6, july: 6,
+  aug: 7, august: 7,
+  sep: 8, sept: 8, september: 8,
+  oct: 9, october: 9,
+  nov: 10, november: 10,
+  dec: 11, december: 11,
+};
+
+function endOfMonthUtc(year: number, monthIdx: number): Date {
+  return new Date(Date.UTC(year, monthIdx + 1, 0));
+}
+
+export function isEventConcluded(datesRaw: string, now = new Date()): boolean {
+  const text = String(datesRaw || "").trim();
+  if (!text) return false;
+
+  const todayStartMs = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate()
+  );
+
+  // Split multi-edition strings like "December 7–11, 2026 / Oct 2027", "Jun 2025 · Jun 2026 · Jun 2027", or "Oct 2026 & Oct 2027"
+  const segments = text.split(/\s*(?:[·/|;]|\s+&\s+)\s*/).filter(Boolean);
+  const checkDateBeforeToday = (d: Date): boolean => {
+    const ms = d.getTime();
+    return !Number.isNaN(ms) && ms < todayStartMs;
+  };
+
+  for (const seg of segments) {
+    let segMatchedSpecific = false;
+
+    // 1. ISO date(s): YYYY-MM-DD (or range "YYYY-MM-DD to YYYY-MM-DD")
+    const isoMatches = Array.from(seg.matchAll(/\b(20\d{2})-(\d{2})-(\d{2})\b/g));
+    if (isoMatches.length > 0) {
+      const lastIso = isoMatches[isoMatches.length - 1];
+      const y = Number(lastIso[1]);
+      const mo = Number(lastIso[2]) - 1;
+      const day = Number(lastIso[3]);
+      if (mo >= 0 && mo <= 11 && day >= 1 && day <= 31) {
+        if (checkDateBeforeToday(new Date(Date.UTC(y, mo, day)))) return true;
+        segMatchedSpecific = true;
+      }
+    }
+
+    // 2. "Month DD[–DD], YYYY" or "Month DD – Month DD, YYYY"
+    const monthRangeWithYear = seg.match(
+      /(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:\s*[–—-]\s*(?:(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+)?(\d{1,2}))?,?\s*(20\d{2})/i
+    );
+    if (monthRangeWithYear) {
+      const m1 = MONTH_INDEX[monthRangeWithYear[1].toLowerCase()];
+      const d1 = Number(monthRangeWithYear[2]);
+      const m2 = monthRangeWithYear[3]
+        ? MONTH_INDEX[monthRangeWithYear[3].toLowerCase()]
+        : m1;
+      const d2 = monthRangeWithYear[4] ? Number(monthRangeWithYear[4]) : d1;
+      const y = Number(monthRangeWithYear[5]);
+      if (m2 !== undefined && d2 >= 1 && d2 <= 31) {
+        if (checkDateBeforeToday(new Date(Date.UTC(y, m2, d2)))) return true;
+        segMatchedSpecific = true;
+      }
+    }
+
+    // 3. "DD[–DD] Month YYYY"
+    const dayFirstWithYear = seg.match(
+      /(\d{1,2})(?:\s*[–—-]\s*(\d{1,2}))?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s*(20\d{2})/i
+    );
+    if (dayFirstWithYear) {
+      const d1 = Number(dayFirstWithYear[1]);
+      const d2 = dayFirstWithYear[2] ? Number(dayFirstWithYear[2]) : d1;
+      const mIdx = MONTH_INDEX[dayFirstWithYear[3].toLowerCase()];
+      const y = Number(dayFirstWithYear[4]);
+      if (mIdx !== undefined && d2 >= 1 && d2 <= 31) {
+        if (checkDateBeforeToday(new Date(Date.UTC(y, mIdx, d2)))) return true;
+        segMatchedSpecific = true;
+      }
+    }
+
+    // 4. Quarter + Year: "Q4 2026"
+    for (const m of seg.matchAll(/\bQ([1-4])\s*(20\d{2})\b/gi)) {
+      const q = Number(m[1]);
+      const y = Number(m[2]);
+      if (checkDateBeforeToday(endOfMonthUtc(y, q * 3 - 1))) return true;
+      segMatchedSpecific = true;
+    }
+
+    // 5. "Month YYYY" (when no exact day matched in this segment)
+    if (!segMatchedSpecific) {
+      for (const m of seg.matchAll(
+        /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(20\d{2})\b/gi
+      )) {
+        const mIdx = MONTH_INDEX[m[1].toLowerCase()];
+        const y = Number(m[2]);
+        if (mIdx !== undefined) {
+          if (checkDateBeforeToday(endOfMonthUtc(y, mIdx))) return true;
+          segMatchedSpecific = true;
+        }
+      }
+    }
+
+    // 6. Bare year fallback (e.g. "2025", "2025–2027") -> end of that year
+    if (!segMatchedSpecific) {
+      for (const m of seg.matchAll(/\b(20\d{2})\b/g)) {
+        const y = Number(m[1]);
+        if (checkDateBeforeToday(new Date(Date.UTC(y, 11, 31)))) return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 export interface TrackedEventSponsor {
@@ -155,6 +566,7 @@ export interface EventsIntelDatabase {
   lastSundayRefreshAt: string | null;
   nextSundayRefreshAt: string;
   scanWindow: ScanDateWindow;
+  deletedCategories?: EventCategory[];
   events: TrackedTechEvent[];
   sponsors: TrackedEventSponsor[];
   speakers: TrackedEventSpeaker[];
@@ -203,7 +615,9 @@ export function buildScanWindow(
   preset: ScanWindowPreset,
   customStart?: string,
   customEnd?: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  prevMonths?: number,
+  nextMonths?: number
 ): ScanDateWindow {
   const isoDate = (d: Date) => d.toISOString().slice(0, 10);
   const addMonths = (d: Date, months: number) => {
@@ -220,7 +634,34 @@ export function buildScanWindow(
       timeZone: "UTC",
     });
   };
+  const clampMonths = (val: number | undefined, fallback: number) => {
+    const n = Math.round(Number(val));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(12, Math.max(1, n));
+  };
 
+  if (preset === "prev-6-next-6") {
+    const s = isoDate(addMonths(now, -6));
+    const e = isoDate(addMonths(now, 6));
+    return {
+      preset,
+      startDate: s,
+      endDate: e,
+      label: `Previous 6M – Next 6M (${fmtMonthYear(s)} – ${fmtMonthYear(e)})`,
+    };
+  }
+  if (preset === "relative-months") {
+    const p = clampMonths(prevMonths, 6);
+    const n = clampMonths(nextMonths, 6);
+    const s = isoDate(addMonths(now, -p));
+    const e = isoDate(addMonths(now, n));
+    return {
+      preset,
+      startDate: s,
+      endDate: e,
+      label: `Previous ${p}M – Next ${n}M (${fmtMonthYear(s)} – ${fmtMonthYear(e)})`,
+    };
+  }
   if (preset === "next-1m") {
     const s = isoDate(now);
     const e = isoDate(addMonths(now, 1));
@@ -3286,6 +3727,11 @@ function upgradeExistingDb(db: EventsIntelDatabase): EventsIntelDatabase {
     changed = true;
   }
 
+  if (!Array.isArray(db.deletedCategories)) {
+    db.deletedCategories = [];
+  }
+  const deletedCategorySet = new Set<string>(db.deletedCategories);
+
   const needsV6EventPurge = (db.version || 0) < 6;
   const baselineById = new Map(VERIFIED_REAL_EVENTS.map((e) => [e.id, e]));
 
@@ -3296,6 +3742,11 @@ function upgradeExistingDb(db: EventsIntelDatabase): EventsIntelDatabase {
   const seenEventKeys = new Set<string>();
   const dedupedEvents: TrackedTechEvent[] = [];
   for (const evt of db.events) {
+    // Respect user-deleted category buckets permanently
+    if (deletedCategorySet.has(evt.category)) {
+      changed = true;
+      continue;
+    }
     // STRICT DATA PERMANENCE GUARDRAIL: Never purge or overwrite userManaged records on app/schema upgrades
     if (needsV6EventPurge && !evt.userManaged) {
       if (
@@ -3326,8 +3777,9 @@ function upgradeExistingDb(db: EventsIntelDatabase): EventsIntelDatabase {
   }
   db.events = dedupedEvents;
 
-  // 2. Merge any new verified baseline events without creating duplicate IDs or name collisions
+  // 2. Merge any new verified baseline events without creating duplicate IDs, name collisions, or resurrecting deleted categories
   for (const baseEvt of VERIFIED_REAL_EVENTS) {
+    if (deletedCategorySet.has(baseEvt.category)) continue;
     const key = `${slugKey(baseEvt.name)}::${baseEvt.country.toLowerCase()}`;
     if (!seenEventIds.has(baseEvt.id) && !seenEventKeys.has(key)) {
       db.events.push(baseEvt);
@@ -3339,12 +3791,12 @@ function upgradeExistingDb(db: EventsIntelDatabase): EventsIntelDatabase {
 
   const validEventIds = new Set(db.events.map((e) => e.id));
 
-  // 3. Deduplicate sponsors by ID, drop sponsors belonging to purged fake events, and merge baseline sponsors
+  // 3. Deduplicate sponsors by ID, drop sponsors belonging to purged fake events or deleted categories, and merge baseline sponsors
   const seenSponsorIds = new Set<string>();
   const existingSponsorKeys = new Set<string>();
   const dedupedSponsors: TrackedEventSponsor[] = [];
   for (const sp of db.sponsors) {
-    if (!validEventIds.has(sp.eventId)) {
+    if (!validEventIds.has(sp.eventId) || deletedCategorySet.has(sp.category)) {
       changed = true;
       continue;
     }
@@ -3506,13 +3958,29 @@ export function saveEventsIntelDb(db: EventsIntelDatabase): void {
   }
 }
 
+export function getActiveCategories(
+  db: EventsIntelDatabase = loadEventsIntelDb()
+): EventCategory[] {
+  const deletedSet = new Set<string>(db.deletedCategories || []);
+  return EVENT_CATEGORIES.filter((c) => !deletedSet.has(c));
+}
+
 export function updateScanWindow(
   preset: ScanWindowPreset,
   customStart?: string,
-  customEnd?: string
+  customEnd?: string,
+  prevMonths?: number,
+  nextMonths?: number
 ): ScanDateWindow {
   const db = loadEventsIntelDb();
-  const next = buildScanWindow(preset, customStart, customEnd, new Date());
+  const next = buildScanWindow(
+    preset,
+    customStart,
+    customEnd,
+    new Date(),
+    prevMonths,
+    nextMonths
+  );
   db.scanWindow = next;
   saveEventsIntelDb(db);
   return next;
@@ -3522,6 +3990,7 @@ export function mergeDiscoveredEvents(
   incoming: Array<Omit<TrackedTechEvent, "id" | "discoveredAt" | "lastVerifiedAt">>
 ): { added: TrackedTechEvent[]; totalEvents: number } {
   const db = loadEventsIntelDb();
+  const deletedCategorySet = new Set<string>(db.deletedCategories || []);
   const existingKeys = new Set(
     db.events.map((e) => `${slugKey(e.name)}::${e.country.toLowerCase()}`)
   );
@@ -3540,6 +4009,7 @@ export function mergeDiscoveredEvents(
     const category: EventCategory = EVENT_CATEGORIES.includes(item.category)
       ? item.category
       : "Enterprise Technology";
+    if (deletedCategorySet.has(category)) continue;
 
     const cleanSpeakersUrl = item.speakersUrl
       ? normalizeUrl(item.speakersUrl)
@@ -3547,6 +4017,31 @@ export function mergeDiscoveredEvents(
     const cleanSponsorsUrl = item.sponsorsUrl
       ? normalizeUrl(item.sponsorsUrl)
       : "";
+
+    const evaluatedVerification =
+      item.verificationStatus === "unverified"
+        ? {
+            status: "unverified" as EventVerificationStatus,
+            reason:
+              item.verificationReason ||
+              evaluateEventWebsiteVerification({
+                name: cleanName,
+                website: cleanUrl,
+                organizer: (item.organizer || "Official Event Organizer").trim(),
+                sponsorsUrl: cleanSponsorsUrl || undefined,
+                speakersUrl: cleanSpeakersUrl || undefined,
+                source: item.source || "Deep Research Engine",
+              }).reason ||
+              "Exact event website could not be verified.",
+          }
+        : evaluateEventWebsiteVerification({
+            name: cleanName,
+            website: cleanUrl,
+            organizer: (item.organizer || "Official Event Organizer").trim(),
+            sponsorsUrl: cleanSponsorsUrl || undefined,
+            speakersUrl: cleanSpeakersUrl || undefined,
+            source: item.source || "Deep Research Engine",
+          });
 
     const evt: TrackedTechEvent = {
       id: `evt-${slugKey(item.country).slice(0, 3)}-${slugKey(cleanName).slice(0, 32)}-${Date.now().toString(36).slice(-4)}`,
@@ -3568,6 +4063,10 @@ export function mergeDiscoveredEvents(
       brandFit: item.brandFit || "GTN & CTE",
       estimatedScale: (item.estimatedScale || "Enterprise Tech Audience").trim(),
       source: item.source || "Deep Research Engine",
+      verificationStatus: evaluatedVerification.status,
+      ...(evaluatedVerification.reason
+        ? { verificationReason: evaluatedVerification.reason }
+        : {}),
       discoveredAt: now,
       lastVerifiedAt: now,
       userManaged: true,
@@ -3647,6 +4146,34 @@ export function updateTrackedEvent(
   }
   if (patch.estimatedScale !== undefined && patch.estimatedScale.trim()) {
     evt.estimatedScale = patch.estimatedScale.trim();
+  }
+  const urlOrIdentityChanged =
+    patch.website !== undefined ||
+    patch.sponsorsUrl !== undefined ||
+    patch.speakersUrl !== undefined ||
+    patch.name !== undefined ||
+    patch.organizer !== undefined;
+  if (urlOrIdentityChanged) {
+    // Re-evaluate strictly against the updated URLs (allow promoting an unverified event once user supplies exact page URL)
+    const sourceForCheck =
+      patch.website !== undefined ||
+      patch.sponsorsUrl !== undefined ||
+      patch.speakersUrl !== undefined
+        ? String(evt.source || "").replace(/^Unverified\b[^—-]*/i, "Manual Verified URL")
+        : evt.source;
+    const check = evaluateEventWebsiteVerification({
+      name: evt.name,
+      website: evt.website,
+      organizer: evt.organizer,
+      sponsorsUrl: evt.sponsorsUrl,
+      speakersUrl: evt.speakersUrl,
+      source: sourceForCheck,
+    });
+    evt.verificationStatus = check.status;
+    evt.verificationReason = check.reason || undefined;
+    if (check.status === "verified" && /^unverified\b/i.test(evt.source || "")) {
+      evt.source = "Manual Verified URL";
+    }
   }
   evt.lastVerifiedAt = new Date().toISOString();
   evt.userManaged = true;
@@ -3947,6 +4474,7 @@ export function hydrateFromCloudRecords(payload: {
     )
       ? (raw.category as EventCategory)
       : "Enterprise Technology";
+    if ((db.deletedCategories || []).includes(category)) continue;
 
     const dedupKey = `${slugKey(name)}::${country.toLowerCase()}`;
     const existing = eventById.get(id) || eventByKey.get(dedupKey);
@@ -4232,6 +4760,86 @@ export function deleteEventById(eventId: string): {
   };
 }
 
+export function deleteEventsByIds(rawEventIds: string[]): {
+  deletedCount: number;
+  deletedEventIds: string[];
+  deletedSponsorIds: string[];
+  deletedSpeakerIds: string[];
+  totalEvents: number;
+  totalSponsors: number;
+  totalSpeakers: number;
+} {
+  const db = loadEventsIntelDb();
+  const idSet = new Set(
+    rawEventIds
+      .map((id) => String(id || "").trim())
+      .filter((id) => id.length > 0)
+  );
+  if (idSet.size === 0) {
+    return {
+      deletedCount: 0,
+      deletedEventIds: [],
+      deletedSponsorIds: [],
+      deletedSpeakerIds: [],
+      totalEvents: db.events.length,
+      totalSponsors: db.sponsors.length,
+      totalSpeakers: (db.speakers || []).length,
+    };
+  }
+
+  const deletedEventIds: string[] = [];
+  const deletedEventIdSet = new Set<string>();
+  db.events = db.events.filter((e) => {
+    if (idSet.has(e.id)) {
+      deletedEventIds.push(e.id);
+      deletedEventIdSet.add(e.id);
+      return false;
+    }
+    return true;
+  });
+
+  if (deletedEventIds.length === 0) {
+    return {
+      deletedCount: 0,
+      deletedEventIds: [],
+      deletedSponsorIds: [],
+      deletedSpeakerIds: [],
+      totalEvents: db.events.length,
+      totalSponsors: db.sponsors.length,
+      totalSpeakers: (db.speakers || []).length,
+    };
+  }
+
+  const deletedSponsorIds: string[] = [];
+  db.sponsors = db.sponsors.filter((s) => {
+    if (deletedEventIdSet.has(s.eventId)) {
+      deletedSponsorIds.push(s.id);
+      return false;
+    }
+    return true;
+  });
+
+  const deletedSpeakerIds: string[] = [];
+  db.speakers = (db.speakers || []).filter((s) => {
+    if (deletedEventIdSet.has(s.eventId)) {
+      deletedSpeakerIds.push(s.id);
+      return false;
+    }
+    return true;
+  });
+
+  saveEventsIntelDb(db);
+  return {
+    deletedCount: deletedEventIds.length,
+    deletedEventIds,
+    deletedSponsorIds,
+    deletedSpeakerIds,
+    totalEvents: db.events.length,
+    totalSponsors: db.sponsors.length,
+    totalSpeakers: db.speakers.length,
+  };
+}
+
 export function clearSponsorsForEvent(eventId: string): {
   deletedSponsorIds: string[];
   totalSponsors: number;
@@ -4276,6 +4884,121 @@ export function deleteSpeakerById(speakerId: string): {
   const deleted = db.speakers.length < before;
   if (deleted) saveEventsIntelDb(db);
   return { deleted, totalSpeakers: db.speakers.length };
+}
+
+export function getCategoryDeleteImpact(rawCategories: string[]): {
+  categories: EventCategory[];
+  eventCount: number;
+  sponsorCount: number;
+  speakerCount: number;
+} {
+  const db = loadEventsIntelDb();
+  const validSet = new Set<EventCategory>();
+  for (const raw of rawCategories) {
+    const match = EVENT_CATEGORIES.find(
+      (c) => c.toLowerCase() === String(raw || "").trim().toLowerCase()
+    );
+    if (match) validSet.add(match);
+  }
+  const categories = [...validSet];
+  if (categories.length === 0) {
+    return { categories: [], eventCount: 0, sponsorCount: 0, speakerCount: 0 };
+  }
+  const deletedEventIds = new Set(
+    db.events.filter((e) => validSet.has(e.category)).map((e) => e.id)
+  );
+  const sponsorCount = db.sponsors.filter(
+    (s) => deletedEventIds.has(s.eventId) || validSet.has(s.category)
+  ).length;
+  const speakerCount = (db.speakers || []).filter(
+    (s) => deletedEventIds.has(s.eventId) || validSet.has(s.category)
+  ).length;
+  return {
+    categories,
+    eventCount: deletedEventIds.size,
+    sponsorCount,
+    speakerCount,
+  };
+}
+
+export function deleteCategoryBuckets(rawCategories: string[]): {
+  deletedCategories: EventCategory[];
+  deletedEventIds: string[];
+  deletedSponsorIds: string[];
+  deletedSpeakerIds: string[];
+  totalEvents: number;
+  totalSponsors: number;
+  totalSpeakers: number;
+  activeCategories: EventCategory[];
+} {
+  const db = loadEventsIntelDb();
+  const validSet = new Set<EventCategory>();
+  for (const raw of rawCategories) {
+    const match = EVENT_CATEGORIES.find(
+      (c) => c.toLowerCase() === String(raw || "").trim().toLowerCase()
+    );
+    if (match) validSet.add(match);
+  }
+  const deletedCategories = [...validSet];
+  if (deletedCategories.length === 0) {
+    return {
+      deletedCategories: [],
+      deletedEventIds: [],
+      deletedSponsorIds: [],
+      deletedSpeakerIds: [],
+      totalEvents: db.events.length,
+      totalSponsors: db.sponsors.length,
+      totalSpeakers: (db.speakers || []).length,
+      activeCategories: getActiveCategories(db),
+    };
+  }
+
+  const nextDeletedSet = new Set<EventCategory>([
+    ...(db.deletedCategories || []),
+    ...deletedCategories,
+  ]);
+  db.deletedCategories = [...nextDeletedSet];
+
+  const deletedEventIds: string[] = [];
+  const deletedEventIdSet = new Set<string>();
+  db.events = db.events.filter((e) => {
+    if (validSet.has(e.category)) {
+      deletedEventIds.push(e.id);
+      deletedEventIdSet.add(e.id);
+      return false;
+    }
+    return true;
+  });
+
+  const deletedSponsorIds: string[] = [];
+  db.sponsors = db.sponsors.filter((s) => {
+    if (deletedEventIdSet.has(s.eventId) || validSet.has(s.category)) {
+      deletedSponsorIds.push(s.id);
+      return false;
+    }
+    return true;
+  });
+
+  const deletedSpeakerIds: string[] = [];
+  db.speakers = (db.speakers || []).filter((s) => {
+    if (deletedEventIdSet.has(s.eventId) || validSet.has(s.category)) {
+      deletedSpeakerIds.push(s.id);
+      return false;
+    }
+    return true;
+  });
+
+  saveEventsIntelDb(db);
+  return {
+    deletedCategories,
+    deletedEventIds,
+    deletedSponsorIds,
+    deletedSpeakerIds,
+    totalEvents: db.events.length,
+    totalSponsors: db.sponsors.length,
+    totalSpeakers: db.speakers.length,
+    activeCategories: getActiveCategories(db),
+  };
 }
 
 export function appendRefreshLog(

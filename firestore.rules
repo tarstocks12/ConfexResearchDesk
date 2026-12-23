@@ -193,6 +193,39 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidNewsProspect(data, userId, prospectId) {
+      return data.keys().hasAll([
+        'ownerId', 'prospectId', 'companyName', 'companyWebsite', 'canonicalKey',
+        'category', 'country', 'isStartupFunding', 'latestFundingAmount',
+        'latestSignalType', 'latestArticleDate', 'articles', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'prospectId', 'companyName', 'companyWebsite', 'canonicalKey',
+        'category', 'country', 'isStartupFunding', 'latestFundingAmount',
+        'latestSignalType', 'latestArticleDate', 'articles', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && isValidId(data.prospectId)
+      && data.prospectId == prospectId
+      && hasValidStr(data.companyName, 1, 200)
+      && hasValidStr(data.companyWebsite, 0, 500)
+      && hasValidStr(data.canonicalKey, 1, 160)
+      && hasValidStr(data.category, 1, 80)
+      && hasValidStr(data.country, 1, 60)
+      && data.isStartupFunding is bool
+      && hasValidStr(data.latestFundingAmount, 0, 120)
+      && hasValidStr(data.latestSignalType, 1, 60)
+      && hasValidStr(data.latestArticleDate, 0, 64)
+      && data.articles is list
+      && data.articles.size() >= 1
+      && data.articles.size() <= 25
+      && data.articles[0] is map
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // ==================== COLLECTION MATCH BLOCKS ====================
 
     // 1. User Workspace Master Gate Root
@@ -353,6 +386,48 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(speakerId)
+          && hasMasterGate(userId);
+      }
+
+      // 5. User-Persisted Verified News, PR & Startup Funding Sponsor Prospects
+      match /newsProspects/{prospectId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(prospectId)
+          && hasMasterGate(userId);
+
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(prospectId)
+          && isValidNewsProspect(incoming(), userId, prospectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMasterGate(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(prospectId)
+          && isValidNewsProspect(incoming(), userId, prospectId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().prospectId == existing().prospectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Merge new exclusive articles or update company website/signal metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'companyName', 'companyWebsite', 'canonicalKey', 'category',
+              'country', 'isStartupFunding', 'latestFundingAmount',
+              'latestSignalType', 'latestArticleDate', 'articles', 'updatedAt'
+            ])
+          )
+          && hasMasterGate(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(prospectId)
           && hasMasterGate(userId);
       }
     }

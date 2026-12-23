@@ -1,32 +1,40 @@
 import express from "express";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import {
-  BrandRelevance,
+  type BrandRelevance,
   EVENT_CATEGORIES,
-  EventCategory,
-  EventTypeFormat,
-  ScanDateWindow,
-  ScanWindowPreset,
-  SpeakerSeniorityTier,
-  SponsorRelevanceTier,
+  type EventCategory,
+  type EventTypeFormat,
+  type EventVerificationStatus,
+  type ScanDateWindow,
+  type ScanWindowPreset,
+  type SpeakerSeniorityTier,
+  type SponsorRelevanceTier,
   TARGET_COUNTRIES,
-  TargetCountry,
-  TrackedEventSpeaker,
-  TrackedEventSponsor,
-  TrackedTechEvent,
-  VerificationMethod,
+  type TargetCountry,
+  type TrackedEventSpeaker,
+  type TrackedEventSponsor,
+  type TrackedTechEvent,
+  type VerificationMethod,
   appendRefreshLog,
+  buildScanWindow,
   classifyTechVendorAndPaidStatus,
   clearSponsorsForEvent,
   computeMostRecentSundayUtc,
   computeNextSundayUtc,
   csvEscape,
+  deleteCategoryBuckets,
   deleteEventById,
+  deleteEventsByIds,
   deleteSpeakerById,
   deleteSponsorById,
+  evaluateEventWebsiteVerification,
   exportCloudSyncRecords,
+  getActiveCategories,
   getCanonicalBrandKey,
+  getCategoryDeleteImpact,
   hydrateFromCloudRecords,
+  isEventConcluded,
   isValidPublicHttpUrl,
   loadEventsIntelDb,
   markEventSpeakerCrawlStatus,
@@ -36,21 +44,21 @@ import {
   normalizeUrl,
   updateScanWindow,
   updateTrackedEvent,
-} from "./eventsIntelStore.js";
+} from "./eventsIntelStore.ts";
 import {
-  CandidateImageAsset,
+  type CandidateImageAsset,
   deriveEditionBaseUrl,
   extractCandidateImagesFromHtml,
   extractEventProfileFromHtml,
   extractSpeakersFromImages,
   extractSponsorsFromImages,
-} from "./eventUrlVisionExtractor.js";
+} from "./eventUrlVisionExtractor.ts";
 import {
-  SheetColumnMapping,
+  type SheetColumnMapping,
   fetchPublicGoogleSheet,
   inferSheetColumnMapping,
   reorganizeSponsorRows,
-} from "./sponsorSheetReorganizer.js";
+} from "./sponsorSheetReorganizer.ts";
 
 const PRIMARY_MODEL = "gemini-4-hydrogen";
 const FALLBACK_MODEL = "gemini-3.1-flash-lite";
@@ -271,14 +279,32 @@ async function verifyEventUrlAndContent(
   rawUrl: string,
   eventName: string,
   organizer = ""
-): Promise<{ ok: boolean; finalUrl: string; pageTitle: string }> {
+): Promise<{
+  ok: boolean;
+  finalUrl: string;
+  pageTitle: string;
+  reason?: string;
+  blocked?: boolean;
+}> {
   const url = normalizeUrl(rawUrl);
   if (!isRealVerifiedDomain(url)) {
-    return { ok: false, finalUrl: url, pageTitle: "" };
+    return {
+      ok: false,
+      finalUrl: url,
+      pageTitle: "",
+      reason: "Invalid or placeholder event URL.",
+      blocked: true,
+    };
   }
   // Block known hallucinated cross-region URLs (e.g. TechEx AI & Big Data Expo has no India/UAE/PH/Asia edition)
   if (/ai-expo\.net\/(india|asia|middleeast|philippines)/i.test(url)) {
-    return { ok: false, finalUrl: url, pageTitle: "" };
+    return {
+      ok: false,
+      finalUrl: url,
+      pageTitle: "",
+      reason: "Blocked non-existent regional edition URL.",
+      blocked: true,
+    };
   }
   try {
     const parsedHost = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
@@ -287,10 +313,38 @@ async function verifyEventUrlAndContent(
         (bad) => parsedHost === bad || parsedHost.endsWith(`.${bad}`)
       )
     ) {
-      return { ok: false, finalUrl: url, pageTitle: "" };
+      return {
+        ok: false,
+        finalUrl: url,
+        pageTitle: "",
+        reason: `Directory/social site (${parsedHost}) is not an official event website.`,
+        blocked: true,
+      };
     }
   } catch {
-    return { ok: false, finalUrl: url, pageTitle: "" };
+    return {
+      ok: false,
+      finalUrl: url,
+      pageTitle: "",
+      reason: "Unparseable event website URL.",
+      blocked: true,
+    };
+  }
+
+  // Strictly reject generic organizer/publisher root homepages BEFORE HTTP fetch
+  const preCheck = evaluateEventWebsiteVerification({
+    name: eventName,
+    website: url,
+    organizer,
+    source: "",
+  });
+  if (preCheck.status === "unverified") {
+    return {
+      ok: false,
+      finalUrl: url,
+      pageTitle: "",
+      reason: preCheck.reason,
+    };
   }
 
   try {
@@ -309,23 +363,49 @@ async function verifyEventUrlAndContent(
     clearTimeout(timer);
 
     const finalUrl = normalizeUrl(res.url || url);
+    // Re-check after redirects (e.g. an event URL that redirects back to the organizer's generic homepage)
+    const postRedirectCheck = evaluateEventWebsiteVerification({
+      name: eventName,
+      website: finalUrl,
+      organizer,
+      source: "",
+    });
+    if (postRedirectCheck.status === "unverified") {
+      return {
+        ok: false,
+        finalUrl,
+        pageTitle: "",
+        reason: postRedirectCheck.reason,
+      };
+    }
+
     if (
       res.status === 401 ||
       res.status === 403 ||
       res.status === 405 ||
       res.status === 429
     ) {
-      // Cloudflare / enterprise WAF on genuine conference domain (e.g. blackhatmea.com, onegiantleap.com)
+      // Cloudflare / enterprise WAF on a dedicated non-generic conference domain
       return { ok: true, finalUrl, pageTitle: "" };
     }
     if (res.status < 200 || res.status >= 400) {
-      return { ok: false, finalUrl, pageTitle: "" };
+      return {
+        ok: false,
+        finalUrl,
+        pageTitle: "",
+        reason: `Event website returned HTTP ${res.status}.`,
+      };
     }
 
     const html = (await res.text()).slice(0, 120000);
     const htmlLower = html.toLowerCase();
     if (PARKED_DOMAIN_SIGNALS.some((sig) => htmlLower.includes(sig))) {
-      return { ok: false, finalUrl, pageTitle: "" };
+      return {
+        ok: false,
+        finalUrl,
+        pageTitle: "",
+        reason: "Domain appears parked or expired.",
+      };
     }
 
     const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -345,7 +425,7 @@ async function verifyEventUrlAndContent(
 
     const combined = `${pageTitle.toLowerCase()} ${cleanSnippet}`;
 
-    // Verify the live website actually relates to this event or organizer (blocks unrelated/hallucinated URLs)
+    // Verify strictly against the EVENT NAME tokens ONLY (never organizer name alone, so fake events on real organizer domains cannot pass!)
     const stopWords = new Set([
       "the",
       "and",
@@ -357,7 +437,11 @@ async function verifyEventUrlAndContent(
       "forum",
       "festival",
       "convention",
+      "congress",
       "asia",
+      "apac",
+      "asean",
+      "mena",
       "global",
       "international",
       "world",
@@ -374,45 +458,79 @@ async function verifyEventUrlAndContent(
       "dubai",
       "tech",
       "technology",
+      "2024",
       "2025",
       "2026",
       "2027",
+      "2028",
       "official",
       "event",
+      "events",
       "organizer",
     ]);
 
-    const nameTokens = `${eventName} ${organizer}`
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, " ")
-      .split(/\s+/)
-      .filter((t) => t.length >= 3 && !stopWords.has(t));
+    const eventNameTokens = Array.from(
+      new Set(
+        eventName
+          .toLowerCase()
+          .replace(/[^a-z0-9\s]/g, " ")
+          .split(/\s+/)
+          .filter((t) => t.length >= 3 && !stopWords.has(t))
+      )
+    );
+
+    const parsedFinal = new URL(finalUrl);
+    const hostAndPath = `${parsedFinal.hostname} ${parsedFinal.pathname}`.toLowerCase();
+    const titleLower = pageTitle.toLowerCase();
+    const primarySurface = `${titleLower} ${hostAndPath}`;
 
     const genericEventSignal =
       /(summit|conference|expo|forum|festival|convention|congress|speakers|agenda|exhibitor|sponsor|register|delegate|keynote|cyber|cloud|fintech|data|ai|digital|tech)/i.test(
         combined
       );
 
-    const hasTokenMatch =
-      nameTokens.length === 0
-        ? genericEventSignal
-        : nameTokens.some((tok) => combined.includes(tok));
+    const matchedInPrimary = eventNameTokens.filter((tok) =>
+      primarySurface.includes(tok)
+    );
+    const matchedInCombined = eventNameTokens.filter(
+      (tok) => combined.includes(tok) || hostAndPath.includes(tok)
+    );
 
-    // Also accept if the page is a JS SPA shell (tiny visible body) whose <title> or URL host contains an event token
-    const hostLower = new URL(finalUrl).hostname.toLowerCase();
-    const hostTokenMatch = nameTokens.some((tok) => hostLower.includes(tok));
+    const isStrongMatch =
+      eventNameTokens.length === 0
+        ? false
+        : eventNameTokens.length === 1
+          ? matchedInPrimary.length >= 1 ||
+            (matchedInCombined.length >= 1 && genericEventSignal)
+          : matchedInPrimary.length >= 2 ||
+            (matchedInCombined.length >= 2 && genericEventSignal);
 
-    if (!hasTokenMatch && !hostTokenMatch) {
-      return { ok: false, finalUrl, pageTitle };
+    if (!isStrongMatch) {
+      return {
+        ok: false,
+        finalUrl,
+        pageTitle,
+        reason: `Page content/title did not match "${eventName}".`,
+      };
     }
     if (cleanSnippet.length > 250 && !genericEventSignal) {
-      return { ok: false, finalUrl, pageTitle };
+      return {
+        ok: false,
+        finalUrl,
+        pageTitle,
+        reason: "Page did not look like a live conference or event website.",
+      };
     }
 
     return { ok: true, finalUrl, pageTitle };
   } catch {
-    // DNS ENOTFOUND or dead host -> reject unverified domain!
-    return { ok: false, finalUrl: url, pageTitle: "" };
+    // DNS ENOTFOUND or dead host -> move to Unverified Events
+    return {
+      ok: false,
+      finalUrl: url,
+      pageTitle: "",
+      reason: "Website could not be reached for live verification.",
+    };
   }
 }
 
@@ -1159,8 +1277,12 @@ STRICT REAL-WORLD ACCURACY GUARDRAILS (MANDATORY):
     `${discoveryMode} (${dateWindow.preset})`
   );
 
-  // HARD ANTI-FAKE-EVENT GUARDRAIL: Every single candidate's official website MUST resolve live over HTTP AND match the event's real content!
-  const verified: typeof candidates = [];
+  // HARD ANTI-FAKE-EVENT GUARDRAIL:
+  // Only promote events whose EXACT dedicated event website resolves live and matches the event name.
+  // Generic organizer homepages (e.g. w.media, tradepassglobal.com) or unverified URLs go to Unverified Events.
+  const discoveredResults: typeof candidates = [];
+  let verifiedCount = 0;
+  let unverifiedCount = 0;
   const checkBatchSize = 6;
   for (let i = 0; i < candidates.length; i += checkBatchSize) {
     if (control?.isCancelled?.()) break;
@@ -1176,18 +1298,33 @@ STRICT REAL-WORLD ACCURACY GUARDRAILS (MANDATORY):
       }))
     );
     for (const { evt, result } of checks) {
+      if (result.blocked) continue;
       if (result.ok) {
-        verified.push({
+        verifiedCount += 1;
+        discoveredResults.push({
           ...evt,
           website: result.finalUrl || evt.website,
+          verificationStatus: "verified",
+          verificationReason: undefined,
+        });
+      } else {
+        unverifiedCount += 1;
+        discoveredResults.push({
+          ...evt,
+          website: result.finalUrl || evt.website,
+          source: `Unverified Discovery (${dateWindow.preset})`,
+          verificationStatus: "unverified",
+          verificationReason:
+            result.reason ||
+            "Exact event website could not be live-verified during discovery.",
         });
       }
     }
   }
 
   return {
-    items: verified,
-    sourceLabel: `${discoveryMode} + Live Website Verified (${dateWindow.label})`,
+    items: discoveredResults,
+    sourceLabel: `${discoveryMode} (${verifiedCount} verified, ${unverifiedCount} unverified · ${dateWindow.label})`,
   };
 }
 
@@ -1421,12 +1558,13 @@ async function runDeepResearchSweep(opts: DeepScanOptions): Promise<void> {
     }> = [];
 
     if (opts.mode === "both" || opts.mode === "events") {
+      const activeCats = getActiveCategories(loadEventsIntelDb());
       const catsToSweep: EventCategory[] = opts.categories.includes(
         "All Categories"
       )
-        ? [...EVENT_CATEGORIES]
+        ? [...activeCats]
         : (opts.categories.filter(
-            (c) => c !== "All Categories"
+            (c) => c !== "All Categories" && activeCats.includes(c)
           ) as EventCategory[]);
 
       if (opts.depth === "deep") {
@@ -1436,18 +1574,20 @@ async function runDeepResearchSweep(opts: DeepScanOptions): Promise<void> {
           }
         }
       } else {
-        // Standard mode: 2 high-yield vertical sweeps per selected country (rotating across categories)
+        // Standard mode: 2 high-yield vertical sweeps per selected country (respecting active categories)
+        const preferredStd: EventCategory[] = [
+          "Cybersecurity",
+          "Enterprise AI & Data",
+          "Data Centre & Cloud",
+          "Enterprise Technology",
+        ];
         const stdCats =
           catsToSweep.length <= 3
             ? catsToSweep
-            : [
-                "Cybersecurity" as EventCategory,
-                "Enterprise AI & Data" as EventCategory,
-                "Data Centre & Cloud" as EventCategory,
-                "Enterprise Technology" as EventCategory,
-              ];
+            : preferredStd.filter((c) => catsToSweep.includes(c));
+        const finalStdCats = stdCats.length > 0 ? stdCats : catsToSweep;
         for (const country of opts.countries) {
-          for (const cat of stdCats.slice(0, 2)) {
+          for (const cat of finalStdCats.slice(0, 2)) {
             eventTasks.push({ country, category: cat, pass: 1 });
           }
         }
@@ -1804,10 +1944,13 @@ export function createEventsIntelRouter(): express.Router {
   router.get("/overview", (_req, res) => {
     const db = loadEventsIntelDb();
 
+    const activeCategories = getActiveCategories(db);
     const categoryCounts: Record<string, number> = {};
-    for (const cat of EVENT_CATEGORIES) categoryCounts[cat] = 0;
+    for (const cat of activeCategories) categoryCounts[cat] = 0;
     for (const evt of db.events) {
-      categoryCounts[evt.category] = (categoryCounts[evt.category] || 0) + 1;
+      if (categoryCounts[evt.category] !== undefined) {
+        categoryCounts[evt.category] += 1;
+      }
     }
 
     const countryCounts: Record<string, { events: number; sponsors: number }> =
@@ -1848,15 +1991,36 @@ export function createEventsIntelRouter(): express.Router {
       relevanceCounts["CTE Target"] +
       relevanceCounts["GTN Target"];
 
+    let verifiedEventsCount = 0;
+    let unverifiedEventsCount = 0;
+    let concludedEventsCount = 0;
+    for (const evt of db.events) {
+      const check =
+        evt.verificationStatus === "unverified"
+          ? { status: "unverified" as EventVerificationStatus }
+          : evaluateEventWebsiteVerification(evt);
+      if (check.status === "unverified") {
+        unverifiedEventsCount += 1;
+      } else {
+        verifiedEventsCount += 1;
+      }
+      if (isEventConcluded(evt.dates)) {
+        concludedEventsCount += 1;
+      }
+    }
+
     res.json({
       totalEvents: db.events.length,
+      verifiedEventsCount,
+      unverifiedEventsCount,
+      concludedEventsCount,
       totalSponsors: db.sponsors.length,
       gtnCteRelevantSponsors,
       uniqueSponsorCompanies: uniqueBrandKeys.size,
       paidTechVendorRecords,
       uniquePaidTechVendors: uniquePaidTechKeys.size,
       countries: TARGET_COUNTRIES,
-      categories: EVENT_CATEGORIES,
+      categories: activeCategories,
       categoryCounts,
       countryCounts,
       relevanceCounts,
@@ -1878,16 +2042,32 @@ export function createEventsIntelRouter(): express.Router {
       ? String(req.body.startDate)
       : undefined;
     const customEnd = req.body?.endDate ? String(req.body.endDate) : undefined;
+    const prevMonths =
+      req.body?.prevMonths !== undefined
+        ? Number(req.body.prevMonths)
+        : undefined;
+    const nextMonths =
+      req.body?.nextMonths !== undefined
+        ? Number(req.body.nextMonths)
+        : undefined;
     const validPresets: ScanWindowPreset[] = [
       "2025-2027",
       "next-1m",
       "next-2m",
       "next-3m",
       "next-6m",
+      "prev-6-next-6",
+      "relative-months",
       "custom",
     ];
     const safePreset = validPresets.includes(preset) ? preset : "2025-2027";
-    const updated = updateScanWindow(safePreset, customStart, customEnd);
+    const updated = updateScanWindow(
+      safePreset,
+      customStart,
+      customEnd,
+      prevMonths,
+      nextMonths
+    );
     res.json({ scanWindow: updated });
   });
 
@@ -1896,8 +2076,8 @@ export function createEventsIntelRouter(): express.Router {
     const db = loadEventsIntelDb();
     const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
     const limit = Math.min(
-      200,
-      Math.max(10, parseInt(String(req.query.limit || "50"), 10) || 50)
+      1000,
+      Math.max(10, parseInt(String(req.query.limit || "100"), 10) || 100)
     );
     const countriesFilter = parseMultiFilterParam(
       req.query.countries,
@@ -1909,6 +2089,11 @@ export function createEventsIntelRouter(): express.Router {
     );
     const brandFit = String(req.query.brandFit || "All");
     const format = String(req.query.format || "All");
+    const verificationFilter = String(
+      req.query.verificationStatus || "all"
+    ).toLowerCase();
+    const concludedOnly =
+      String(req.query.concludedOnly || "false").toLowerCase() === "true";
     const search = String(req.query.search || "").trim().toLowerCase();
 
     const sponsorCountMap = new Map<string, number>();
@@ -1930,7 +2115,37 @@ export function createEventsIntelRouter(): express.Router {
       );
     }
 
-    const filtered = db.events.filter((evt) => {
+    const withVerification = db.events.map((evt) => {
+      const evaluated = evaluateEventWebsiteVerification(evt);
+      const resolvedStatus: EventVerificationStatus =
+        evt.verificationStatus === "unverified"
+          ? "unverified"
+          : evaluated.status;
+      const resolvedReason =
+        resolvedStatus === "unverified"
+          ? evt.verificationReason ||
+            evaluated.reason ||
+            "Exact event website could not be verified."
+          : "";
+      return { evt, resolvedStatus, resolvedReason };
+    });
+
+    const filtered = withVerification.filter(({ evt, resolvedStatus }) => {
+      if (
+        verificationFilter === "verified" &&
+        resolvedStatus !== "verified"
+      ) {
+        return false;
+      }
+      if (
+        verificationFilter === "unverified" &&
+        resolvedStatus !== "unverified"
+      ) {
+        return false;
+      }
+      if (concludedOnly && !isEventConcluded(evt.dates)) {
+        return false;
+      }
       if (countriesFilter.length > 0 && !countriesFilter.includes(evt.country)) {
         return false;
       }
@@ -1956,12 +2171,16 @@ export function createEventsIntelRouter(): express.Router {
     const totalPages = Math.max(1, Math.ceil(total / limit));
     const safePage = Math.min(page, totalPages);
     const start = (safePage - 1) * limit;
-    const items = filtered.slice(start, start + limit).map((evt) => ({
-      ...evt,
-      sponsorCount: sponsorCountMap.get(evt.id) || 0,
-      speakerCount: speakerCountMap.get(evt.id) || 0,
-      relevantSponsorCount: relevantSponsorCountMap.get(evt.id) || 0,
-    }));
+    const items = filtered
+      .slice(start, start + limit)
+      .map(({ evt, resolvedStatus, resolvedReason }) => ({
+        ...evt,
+        verificationStatus: resolvedStatus,
+        ...(resolvedReason ? { verificationReason: resolvedReason } : {}),
+        sponsorCount: sponsorCountMap.get(evt.id) || 0,
+        speakerCount: speakerCountMap.get(evt.id) || 0,
+        relevantSponsorCount: relevantSponsorCountMap.get(evt.id) || 0,
+      }));
 
     res.json({
       items,
@@ -1977,8 +2196,8 @@ export function createEventsIntelRouter(): express.Router {
     const db = loadEventsIntelDb();
     const page = Math.max(1, parseInt(String(req.query.page || "1"), 10) || 1);
     const limit = Math.min(
-      200,
-      Math.max(10, parseInt(String(req.query.limit || "50"), 10) || 50)
+      1000,
+      Math.max(10, parseInt(String(req.query.limit || "100"), 10) || 100)
     );
     const eventIdsFilter = parseMultiFilterParam(
       req.query.eventIds,
@@ -2225,18 +2444,36 @@ export function createEventsIntelRouter(): express.Router {
       ? req.body.categories
       : ["All Categories"];
 
+    const timeframePreset = String(req.body?.timeframePreset || "");
+    const rawPrevMonths = Number(req.body?.prevMonths);
+    const rawNextMonths = Number(req.body?.nextMonths);
+    let effectiveDateWindow = db.scanWindow;
+    if (timeframePreset === "prev-6-next-6") {
+      effectiveDateWindow = buildScanWindow("prev-6-next-6", undefined, undefined, new Date());
+    } else if (timeframePreset === "relative-months") {
+      effectiveDateWindow = buildScanWindow(
+        "relative-months",
+        undefined,
+        undefined,
+        new Date(),
+        rawPrevMonths,
+        rawNextMonths
+      );
+    }
+
     void runDeepResearchSweep({
       trigger: "Manual Scan",
       mode,
       countries,
       categories: requestedCategories,
       depth,
-      dateWindow: db.scanWindow,
+      dateWindow: effectiveDateWindow,
     });
 
     res.json({
       started: true,
-      message: `Started ${depth} manual scan (${mode}) for ${countries.length} market(s) · Window: ${db.scanWindow.label}.`,
+      dateWindow: effectiveDateWindow,
+      message: `Started ${depth} manual scan (${mode}) for ${countries.length} market(s) · Window: ${effectiveDateWindow.label}.`,
       job: refreshJob,
     });
   });
@@ -4503,8 +4740,9 @@ Return ONLY valid JSON:
     const countryCounts: Record<string, number> = {};
     for (const c of TARGET_COUNTRIES) countryCounts[c] = 0;
 
+    const activeCategories = getActiveCategories(db);
     const categoryCounts: Record<string, number> = {};
-    for (const cat of EVENT_CATEGORIES) categoryCounts[cat] = 0;
+    for (const cat of activeCategories) categoryCounts[cat] = 0;
 
     const seniorityCounts: Record<SpeakerSeniorityTier, number> = {
       "C-Suite / Board": 0,
@@ -4516,7 +4754,7 @@ Return ONLY valid JSON:
     const countryCategoryMatrix: Record<string, Record<string, number>> = {};
     for (const c of TARGET_COUNTRIES) {
       countryCategoryMatrix[c] = {};
-      for (const cat of EVENT_CATEGORIES) {
+      for (const cat of activeCategories) {
         countryCategoryMatrix[c][cat] = 0;
       }
     }
@@ -4559,7 +4797,7 @@ Return ONLY valid JSON:
       totalImportedEvents: db.events.length,
       cSuiteAndVpCount,
       countries: TARGET_COUNTRIES,
-      categories: EVENT_CATEGORIES,
+      categories: activeCategories,
       countryCounts,
       categoryCounts,
       seniorityCounts,
@@ -5678,6 +5916,27 @@ Return ONLY valid JSON:
   });
 
   // 22. Permanent Delete Routes (synced with Cloud Firestore Vault from client)
+  router.post("/events/bulk-delete", (req, res) => {
+    try {
+      const rawIds = req.body?.eventIds;
+      if (!Array.isArray(rawIds) || rawIds.length === 0) {
+        res.status(400).json({ error: "Select at least one event to delete." });
+        return;
+      }
+      const eventIds = rawIds
+        .map((id) => String(id || "").trim())
+        .filter((id) => id.length > 0);
+      if (eventIds.length === 0) {
+        res.status(400).json({ error: "No valid event IDs provided." });
+        return;
+      }
+      const result = deleteEventsByIds(eventIds);
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: formatCleanError(err) });
+    }
+  });
+
   router.delete("/events/:eventId", (req, res) => {
     try {
       const eventId = String(req.params.eventId || "").trim();
@@ -5738,6 +5997,46 @@ Return ONLY valid JSON:
       const result = deleteSpeakerById(speakerId);
       if (!result.deleted) {
         res.status(404).json({ error: "Speaker not found." });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: formatCleanError(err) });
+    }
+  });
+
+  // 23. Category Bucket Impact Preview & Permanent Cascade Delete
+  router.get("/categories/impact", (req, res) => {
+    try {
+      const raw = String(req.query.categories || "").trim();
+      const categories = raw
+        ? raw
+            .split(",")
+            .map((c) => c.trim())
+            .filter(Boolean)
+        : [];
+      if (categories.length === 0) {
+        res.status(400).json({ error: "At least one category is required." });
+        return;
+      }
+      res.json(getCategoryDeleteImpact(categories));
+    } catch (err) {
+      res.status(500).json({ error: formatCleanError(err) });
+    }
+  });
+
+  router.post("/categories/delete", (req, res) => {
+    try {
+      const categories = Array.isArray(req.body?.categories)
+        ? req.body.categories.map((c: unknown) => String(c || "").trim()).filter(Boolean)
+        : [];
+      if (categories.length === 0) {
+        res.status(400).json({ error: "At least one category bucket must be selected." });
+        return;
+      }
+      const result = deleteCategoryBuckets(categories);
+      if (result.deletedCategories.length === 0) {
+        res.status(404).json({ error: "No matching category buckets found." });
         return;
       }
       res.json(result);

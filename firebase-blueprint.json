@@ -497,6 +497,106 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "NewsProspect": {
+      "title": "NewsProspect",
+      "description": "A verified News, PR, or funded startup sponsor prospect persisted in the user's NexusOps cloud vault (strictly 1 deduplicated record per company with bounded exclusive articles).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "prospectId": {
+          "type": "string",
+          "description": "Stable prospect identifier matching the Firestore document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "description": "Verified B2B technology vendor or funded startup name.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "companyWebsite": {
+          "type": "string",
+          "description": "Live-verified official corporate website URL (empty string if unverified).",
+          "maxLength": 500
+        },
+        "canonicalKey": {
+          "type": "string",
+          "description": "Deduplication key derived from normalized company name.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "category": {
+          "type": "string",
+          "description": "Technology event category bucket.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "country": {
+          "type": "string",
+          "description": "Target APAC or MEA market country.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "isStartupFunding": {
+          "type": "boolean",
+          "description": "Whether the company has a verified startup funding signal."
+        },
+        "latestFundingAmount": {
+          "type": "string",
+          "description": "Latest disclosed funding amount if applicable.",
+          "maxLength": 120
+        },
+        "latestSignalType": {
+          "type": "string",
+          "description": "Latest signal classification.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "latestArticleDate": {
+          "type": "string",
+          "description": "ISO date string of the most recent exclusive verified article.",
+          "maxLength": 64
+        },
+        "articles": {
+          "type": "array",
+          "description": "Bounded list (1-25) of exclusive verified news/PR/funding article maps."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on latest mutation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "prospectId",
+        "companyName",
+        "companyWebsite",
+        "canonicalKey",
+        "category",
+        "country",
+        "isStartupFunding",
+        "latestFundingAmount",
+        "latestSignalType",
+        "latestArticleDate",
+        "articles",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -515,6 +615,10 @@
     "/users/{userId}/speakers/{speakerId}": {
       "schema": { "$ref": "#/entities/TrackedSpeaker" },
       "description": "User-persisted verified event speakers linked to an event in the user's cloud vault."
+    },
+    "/users/{userId}/newsProspects/{prospectId}": {
+      "schema": { "$ref": "#/entities/NewsProspect" },
+      "description": "User-persisted verified News, PR, and startup funding sponsor prospects that survive all future application updates and container restarts."
     }
   }
 }

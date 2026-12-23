@@ -6,7 +6,8 @@ import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import {
   createEventsIntelRouter,
   startSundayRefreshScheduler,
-} from "./server/eventsIntelRouter.js";
+} from "./server/eventsIntelRouter.ts";
+import { createNewsProspectsRouter } from "./server/newsProspectsRouter.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,6 +15,7 @@ const __dirname = path.dirname(__filename);
 const app = express();
 app.use(express.json({ limit: "25mb" }));
 app.use("/api/events-intel", createEventsIntelRouter());
+app.use("/api/news-prospects", createNewsProspectsRouter());
 
 const PRIMARY_MODEL = "gemini-4-hydrogen";
 const FALLBACK_MODEL = "gemini-3.1-flash-lite";
@@ -675,7 +677,7 @@ For EACH phase, keep every field crisp (max 16 words per field).`;
 });
 
 async function startServer() {
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
   const isProd = process.env.NODE_ENV === "production";
 
   startSundayRefreshScheduler();

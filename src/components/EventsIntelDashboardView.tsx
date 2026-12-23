@@ -27,6 +27,7 @@ import {
   Pencil,
   Link2,
   Trash2,
+  Copy,
 } from "lucide-react";
 import {
   EventsIntelOverview,
@@ -39,6 +40,7 @@ import {
 } from "../types/platform";
 import { postJson } from "../lib/api";
 import { notifyCloudDataChanged } from "../lib/cloudSync";
+import { copyCsvEndpointForGoogleSheets } from "../lib/copyForSheets";
 import { InfoTip } from "./InfoTip";
 import { MultiSelectDropdown } from "./MultiSelectDropdown";
 import { ManualEventPanel } from "./ManualEventPanel";
@@ -56,6 +58,11 @@ interface EventsIntelDashboardViewProps {
   onDeleteSponsorFromCloud?: (sponsorId: string) => Promise<void>;
   onClearEventSponsorsFromCloud?: (
     deletedSponsorIds: string[]
+  ) => Promise<void>;
+  onDeleteCategoryRecordsFromCloud?: (
+    deletedEventIds: string[],
+    deletedSponsorIds: string[],
+    deletedSpeakerIds: string[]
   ) => Promise<void>;
 }
 
@@ -209,11 +216,21 @@ export const EventsIntelDashboardView: React.FC<
   onDeleteEventFromCloud,
   onDeleteSponsorFromCloud,
   onClearEventSponsorsFromCloud,
+  onDeleteCategoryRecordsFromCloud,
 }) => {
   const [confirmDeleteEventId, setConfirmDeleteEventId] = useState<
     string | null
   >(null);
   const [deletingRecordId, setDeletingRecordId] = useState<string | null>(null);
+  const [deleteBucketsModalOpen, setDeleteBucketsModalOpen] = useState(false);
+  const [deleteBucketsImpact, setDeleteBucketsImpact] = useState<{
+    categories: string[];
+    eventCount: number;
+    sponsorCount: number;
+    speakerCount: number;
+  } | null>(null);
+  const [loadingBucketsImpact, setLoadingBucketsImpact] = useState(false);
+  const [deletingBuckets, setDeletingBuckets] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>("events");
   const [overview, setOverview] = useState<EventsIntelOverview | null>(null);
   const [loadingOverview, setLoadingOverview] = useState(true);
@@ -229,17 +246,35 @@ export const EventsIntelDashboardView: React.FC<
   const [eventCategories, setEventCategories] = useState<string[]>([]);
   const [eventBrandFit, setEventBrandFit] = useState<string>("All");
   const [eventFormat, setEventFormat] = useState<string>("All");
+  const [eventVerificationFilter, setEventVerificationFilter] = useState<
+    "all" | "verified" | "unverified"
+  >("all");
+  const [eventConcludedOnly, setEventConcludedOnly] = useState<boolean>(false);
   const [eventSearch, setEventSearch] = useState<string>("");
   const [eventPage, setEventPage] = useState<number>(1);
-  const [eventLimit, setEventLimit] = useState<number>(25);
+  const [eventLimit, setEventLimit] = useState<number>(100);
   const [eventsData, setEventsData] = useState<EventsPageResponse>({
     items: [],
     total: 0,
     page: 1,
-    limit: 25,
+    limit: 100,
     totalPages: 1,
   });
   const [loadingEvents, setLoadingEvents] = useState(false);
+
+  // Tab 1: Checkbox selection & bulk actions (Delete / Deep Crawl)
+  const [selectedEventIds, setSelectedEventIds] = useState<string[]>([]);
+  const [bulkDeleteModalOpen, setBulkDeleteModalOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkCrawling, setBulkCrawling] = useState(false);
+  const [bulkCrawlProgress, setBulkCrawlProgress] = useState<{
+    current: number;
+    total: number;
+    currentName: string;
+    addedSponsors: number;
+    failed: number;
+  } | null>(null);
+  const bulkCrawlCancelRef = useRef(false);
 
   // Tab 2: Sponsors filters, toggles & pagination (multi-select Events, Countries & Tech Categories)
   const [sponsorEventIds, setSponsorEventIds] = useState<string[]>([]);
@@ -254,12 +289,12 @@ export const EventsIntelDashboardView: React.FC<
   >({});
   const [sponsorSearch, setSponsorSearch] = useState<string>("");
   const [sponsorPage, setSponsorPage] = useState<number>(1);
-  const [sponsorLimit, setSponsorLimit] = useState<number>(25);
+  const [sponsorLimit, setSponsorLimit] = useState<number>(100);
   const [sponsorsData, setSponsorsData] = useState<SponsorsPageResponse>({
     items: [],
     total: 0,
     page: 1,
-    limit: 25,
+    limit: 100,
     totalPages: 1,
     eventsList: [],
   });
@@ -271,6 +306,11 @@ export const EventsIntelDashboardView: React.FC<
     "both"
   );
   const [scanDepth, setScanDepth] = useState<"standard" | "deep">("standard");
+  const [scanTimeframeMode, setScanTimeframeMode] = useState<
+    "prev-6-next-6" | "relative-months"
+  >("prev-6-next-6");
+  const [scanPrevMonths, setScanPrevMonths] = useState<number>(6);
+  const [scanNextMonths, setScanNextMonths] = useState<number>(6);
   const [scanCountries, setScanCountries] = useState<string[]>([
     "India",
     "Singapore",
@@ -312,6 +352,8 @@ export const EventsIntelDashboardView: React.FC<
   const [importDefaultEventId, setImportDefaultEventId] = useState("");
   const [submittingModal, setSubmittingModal] = useState(false);
 
+  const [copyingSheets, setCopyingSheets] = useState(false);
+  const [copiedSheets, setCopiedSheets] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{
     type: "success" | "error";
     text: string;
@@ -401,6 +443,89 @@ export const EventsIntelDashboardView: React.FC<
     }
   };
 
+  const handleOpenDeleteBucketsModal = async () => {
+    if (eventCategories.length === 0) return;
+    setDeleteBucketsModalOpen(true);
+    setDeleteBucketsImpact(null);
+    setLoadingBucketsImpact(true);
+    try {
+      const qs = new URLSearchParams({
+        categories: eventCategories.join(","),
+      });
+      const res = await fetch(`/api/events-intel/categories/impact?${qs.toString()}`);
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || "Could not calculate bucket impact.");
+      }
+      const data = (await res.json()) as {
+        categories: string[];
+        eventCount: number;
+        sponsorCount: number;
+        speakerCount: number;
+      };
+      setDeleteBucketsImpact(data);
+    } catch (err) {
+      setDeleteBucketsModalOpen(false);
+      setStatusNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Could not inspect selected category buckets.",
+      });
+    } finally {
+      setLoadingBucketsImpact(false);
+    }
+  };
+
+  const handleConfirmDeleteBuckets = async () => {
+    const targets = deleteBucketsImpact?.categories || eventCategories;
+    if (targets.length === 0) return;
+    setDeletingBuckets(true);
+    setStatusNotice(null);
+    try {
+      const data = await postJson<{
+        deletedCategories: string[];
+        deletedEventIds: string[];
+        deletedSponsorIds: string[];
+        deletedSpeakerIds: string[];
+      }>("/api/events-intel/categories/delete", {
+        categories: targets,
+      });
+
+      if (onDeleteCategoryRecordsFromCloud) {
+        await onDeleteCategoryRecordsFromCloud(
+          data.deletedEventIds || [],
+          data.deletedSponsorIds || [],
+          data.deletedSpeakerIds || []
+        );
+      }
+
+      const deletedSet = new Set(data.deletedCategories || []);
+      setEventCategories((prev) => prev.filter((c) => !deletedSet.has(c)));
+      setSponsorCategories((prev) => prev.filter((c) => !deletedSet.has(c)));
+      setEventPage(1);
+      setSponsorPage(1);
+      setDeleteBucketsModalOpen(false);
+      setDeleteBucketsImpact(null);
+      setStatusNotice({
+        type: "success",
+        text: `Deleted category bucket(s) (${data.deletedCategories.join(", ")}): removed ${data.deletedEventIds.length} event(s), ${data.deletedSponsorIds.length} sponsor(s), and ${data.deletedSpeakerIds.length} speaker(s) permanently.`,
+      });
+      await Promise.all([fetchOverview(), fetchEvents(), fetchSponsors()]);
+    } catch (err) {
+      setStatusNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to delete selected category bucket(s).",
+      });
+    } finally {
+      setDeletingBuckets(false);
+    }
+  };
+
   // Expose helper for clearing all sponsors of a filtered event if needed
   const _handleClearEventSponsors = async (
     eventId: string,
@@ -439,6 +564,8 @@ export const EventsIntelDashboardView: React.FC<
           eventCategories.length > 0 ? eventCategories.join(",") : "All",
         brandFit: eventBrandFit,
         format: eventFormat,
+        verificationStatus: eventVerificationFilter,
+        concludedOnly: eventConcludedOnly ? "true" : "false",
         search: eventSearch,
       });
       const res = await fetch(`/api/events-intel/events?${params.toString()}`);
@@ -455,8 +582,131 @@ export const EventsIntelDashboardView: React.FC<
     eventCategories,
     eventBrandFit,
     eventFormat,
+    eventVerificationFilter,
+    eventConcludedOnly,
     eventSearch,
   ]);
+
+  const toggleSelectEvent = (eventId: string) => {
+    setSelectedEventIds((prev) =>
+      prev.includes(eventId)
+        ? prev.filter((id) => id !== eventId)
+        : [...prev, eventId]
+    );
+  };
+
+  const pageEventIds = eventsData.items.map((e) => e.id);
+  const allOnPageSelected =
+    pageEventIds.length > 0 &&
+    pageEventIds.every((id) => selectedEventIds.includes(id));
+
+  const toggleSelectAllOnPage = () => {
+    if (allOnPageSelected) {
+      const pageSet = new Set(pageEventIds);
+      setSelectedEventIds((prev) => prev.filter((id) => !pageSet.has(id)));
+    } else {
+      setSelectedEventIds((prev) =>
+        Array.from(new Set([...prev, ...pageEventIds]))
+      );
+    }
+  };
+
+  const handleConfirmBulkDeleteEvents = async () => {
+    if (selectedEventIds.length === 0) return;
+    setBulkDeleting(true);
+    setStatusNotice(null);
+    try {
+      const data = await postJson<{
+        deletedCount: number;
+        deletedEventIds: string[];
+        deletedSponsorIds: string[];
+        deletedSpeakerIds: string[];
+      }>("/api/events-intel/events/bulk-delete", {
+        eventIds: selectedEventIds,
+      });
+
+      if (onDeleteCategoryRecordsFromCloud && data.deletedEventIds.length > 0) {
+        await onDeleteCategoryRecordsFromCloud(
+          data.deletedEventIds,
+          data.deletedSponsorIds || [],
+          data.deletedSpeakerIds || []
+        );
+      }
+
+      setSelectedEventIds([]);
+      setBulkDeleteModalOpen(false);
+      setStatusNotice({
+        type: "success",
+        text: `Deleted ${data.deletedCount} event(s), ${(data.deletedSponsorIds || []).length} sponsor(s), and ${(data.deletedSpeakerIds || []).length} speaker(s) from workspace and Cloud Vault.`,
+      });
+      await Promise.all([fetchOverview(), fetchEvents(), fetchSponsors()]);
+    } catch (err) {
+      setStatusNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Failed to bulk delete selected events.",
+      });
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
+  const handleBulkDeepCrawl = async () => {
+    if (selectedEventIds.length === 0 || bulkCrawling) return;
+    bulkCrawlCancelRef.current = false;
+    setBulkCrawling(true);
+    setStatusNotice(null);
+
+    const targets = [...selectedEventIds];
+    const nameMap = new Map(eventsData.items.map((e) => [e.id, e.name]));
+    let totalAdded = 0;
+    let failed = 0;
+    let completed = 0;
+
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        if (bulkCrawlCancelRef.current) break;
+        const eventId = targets[i];
+        const eventName = nameMap.get(eventId) || `Event ${i + 1}`;
+        setBulkCrawlProgress({
+          current: i + 1,
+          total: targets.length,
+          currentName: eventName,
+          addedSponsors: totalAdded,
+          failed,
+        });
+
+        try {
+          const data = await postJson<{ addedCount?: number }>(
+            "/api/events-intel/harvest-sponsors",
+            { eventId, passes: 2 }
+          );
+          totalAdded += data.addedCount || 0;
+        } catch {
+          failed += 1;
+        }
+        completed += 1;
+      }
+
+      if (totalAdded > 0) {
+        notifyCloudDataChanged();
+      }
+      const wasCancelled = bulkCrawlCancelRef.current;
+      setStatusNotice({
+        type: failed > 0 && totalAdded === 0 ? "error" : "success",
+        text: wasCancelled
+          ? `Bulk deep crawl stopped after ${completed}/${targets.length} event(s). Added ${totalAdded} verified sponsor(s)${failed > 0 ? ` (${failed} failed)` : ""}.`
+          : `Bulk deep crawl finished for ${completed} event(s). Added ${totalAdded} verified sponsor(s)${failed > 0 ? ` (${failed} failed or unreachable)` : ""}.`,
+      });
+      await Promise.all([fetchOverview(), fetchEvents(), fetchSponsors()]);
+    } finally {
+      setBulkCrawling(false);
+      setBulkCrawlProgress(null);
+      bulkCrawlCancelRef.current = false;
+    }
+  };
 
   const fetchSponsors = useCallback(async () => {
     setLoadingSponsors(true);
@@ -586,6 +836,11 @@ export const EventsIntelDashboardView: React.FC<
           depth: scanDepth,
           countries: scanCountries,
           categories: ["All Categories"],
+          timeframePreset: scanTimeframeMode,
+          prevMonths:
+            scanTimeframeMode === "prev-6-next-6" ? 6 : scanPrevMonths,
+          nextMonths:
+            scanTimeframeMode === "prev-6-next-6" ? 6 : scanNextMonths,
         }
       );
       setManualScanModalOpen(false);
@@ -789,7 +1044,7 @@ export const EventsIntelDashboardView: React.FC<
     }
   };
 
-  const handleExportCsv = () => {
+  const buildExportQueryString = () => {
     const activeCountries =
       activeTab === "events" ? eventCountries : sponsorCountries;
     const activeCategories =
@@ -809,7 +1064,36 @@ export const EventsIntelDashboardView: React.FC<
           }
         : {}),
     });
-    window.location.href = `/api/events-intel/export?${params.toString()}`;
+    return params.toString();
+  };
+
+  const handleExportCsv = () => {
+    window.location.href = `/api/events-intel/export?${buildExportQueryString()}`;
+  };
+
+  const handleCopyForSheets = async () => {
+    setCopyingSheets(true);
+    try {
+      const { rowCount } = await copyCsvEndpointForGoogleSheets(
+        `/api/events-intel/export?${buildExportQueryString()}`
+      );
+      setCopiedSheets(true);
+      setStatusNotice({
+        type: "success",
+        text: `Copied ${rowCount.toLocaleString()} row${rowCount === 1 ? "" : "s"} for Google Sheets — press Ctrl+V (Cmd+V) in a sheet to paste.`,
+      });
+      setTimeout(() => setCopiedSheets(false), 2500);
+    } catch (err) {
+      setStatusNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Could not copy table for Google Sheets.",
+      });
+    } finally {
+      setCopyingSheets(false);
+    }
   };
 
   const countries = overview?.countries || [
@@ -822,15 +1106,17 @@ export const EventsIntelDashboardView: React.FC<
     "Saudi Arabia",
     "UAE",
   ];
-  const categories = overview?.categories || [
-    "Enterprise Technology",
-    "Data Centre & Cloud",
-    "Cybersecurity",
-    "Customer Experience & MarTech",
-    "Enterprise AI & Data",
-    "FinTech & Digital Economy",
-    "Telecom & Digital Infrastructure",
-  ];
+  const categories = overview
+    ? overview.categories
+    : [
+        "Enterprise Technology",
+        "Data Centre & Cloud",
+        "Cybersecurity",
+        "Customer Experience & MarTech",
+        "Enterprise AI & Data",
+        "FinTech & Digital Economy",
+        "Telecom & Digital Infrastructure",
+      ];
   const job = overview?.schedule.job;
   const scanWindow = overview?.scanWindow;
   const relCounts = overview?.relevanceCounts;
@@ -908,6 +1194,26 @@ export const EventsIntelDashboardView: React.FC<
           >
             <Plus className="h-4 w-4" />
             Add Event Manually
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyForSheets()}
+            disabled={copyingSheets}
+            className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-[15px] font-semibold transition-colors cursor-pointer disabled:opacity-50 ${
+              copiedSheets
+                ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            {copyingSheets ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : copiedSheets ? (
+              <Check className="h-4 w-4 text-emerald-700" />
+            ) : (
+              <Copy className="h-4 w-4" />
+            )}
+            {copiedSheets ? "Copied!" : "Copy for Google Sheets"}
           </button>
 
           <button
@@ -1335,16 +1641,27 @@ export const EventsIntelDashboardView: React.FC<
                 />
               </div>
               {eventCategories.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEventCategories([]);
-                    setEventPage(1);
-                  }}
-                  className="text-[14px] font-semibold text-indigo-700 hover:underline cursor-pointer"
-                >
-                  Clear Categories ({eventCategories.length})
-                </button>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenDeleteBucketsModal()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[13px] font-semibold text-rose-700 hover:bg-rose-100 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Selected Bucket{eventCategories.length > 1 ? "s" : ""} (
+                    {eventCategories.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEventCategories([]);
+                      setEventPage(1);
+                    }}
+                    className="text-[14px] font-semibold text-indigo-700 hover:underline cursor-pointer"
+                  >
+                    Clear Categories ({eventCategories.length})
+                  </button>
+                </div>
               )}
             </div>
 
@@ -1534,7 +1851,164 @@ export const EventsIntelDashboardView: React.FC<
                 </select>
               </div>
             </div>
+
+            {/* Verification Status Filter (Both / Verified Only / Unverified Events) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[12.5px] font-bold uppercase tracking-wider text-slate-500 mr-1">
+                  Website Verification:
+                </span>
+                {(
+                  [
+                    {
+                      id: "all" as const,
+                      label: "Both (All Events)",
+                      count: overview?.totalEvents ?? 0,
+                    },
+                    {
+                      id: "verified" as const,
+                      label: "Verified Only",
+                      count: overview?.verifiedEventsCount ?? 0,
+                    },
+                    {
+                      id: "unverified" as const,
+                      label: "Unverified Events",
+                      count: overview?.unverifiedEventsCount ?? 0,
+                    },
+                  ]
+                ).map((opt) => {
+                  const active = eventVerificationFilter === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setEventVerificationFilter(opt.id);
+                        setEventPage(1);
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? opt.id === "unverified"
+                            ? "border-amber-700 bg-amber-600 text-white"
+                            : "border-slate-900 bg-slate-900 text-white"
+                          : opt.id === "unverified"
+                            ? "border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      <span
+                        className={`font-mono text-[12px] tabular-nums ${
+                          active ? "text-white/85" : "text-slate-500"
+                        }`}
+                      >
+                        {opt.count.toLocaleString()}
+                      </span>
+                    </button>
+                  );
+                })}
+                <span className="mx-1 h-5 w-px bg-slate-200 hidden sm:inline-block" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEventConcludedOnly((prev) => !prev);
+                    setEventPage(1);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] font-semibold transition-colors cursor-pointer ${
+                    eventConcludedOnly
+                      ? "border-slate-900 bg-slate-900 text-white"
+                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  <span>Concluded Events Only</span>
+                  <span
+                    className={`font-mono text-[12px] tabular-nums ${
+                      eventConcludedOnly ? "text-white/85" : "text-slate-500"
+                    }`}
+                  >
+                    {(overview?.concludedEventsCount ?? 0).toLocaleString()}
+                  </span>
+                </button>
+              </div>
+              {eventVerificationFilter === "unverified" && (
+                <p className="text-[12.5px] text-amber-800">
+                  Showing events missing an exact event page URL (e.g. generic organizer homepages). Edit to add the exact URL or select to bulk delete.
+                </p>
+              )}
+            </div>
           </div>
+
+          {/* Bulk Action Bar (visible when events are selected or bulk crawl is active) */}
+          {(selectedEventIds.length > 0 || bulkCrawling) && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2.5 text-[14px] text-indigo-950">
+                {bulkCrawling && bulkCrawlProgress ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin text-indigo-700" />
+                    <span className="font-bold">
+                      Deep crawling {bulkCrawlProgress.current}/{bulkCrawlProgress.total}:
+                    </span>
+                    <span className="font-medium truncate max-w-[300px]">
+                      {bulkCrawlProgress.currentName}
+                    </span>
+                    <span className="text-[13px] text-indigo-800">
+                      ({bulkCrawlProgress.addedSponsors} sponsor(s) added)
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="font-bold font-mono tabular-nums">
+                      {selectedEventIds.length}
+                    </span>
+                    <span className="font-semibold">
+                      event{selectedEventIds.length === 1 ? "" : "s"} selected
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {bulkCrawling ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      bulkCrawlCancelRef.current = true;
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-[13px] font-semibold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                    Stop Crawl
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => void handleBulkDeepCrawl()}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-300 bg-white px-3 py-1.5 text-[13px] font-semibold text-indigo-900 hover:bg-indigo-100 cursor-pointer"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      Bulk Deep Crawl ({selectedEventIds.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkDeleteModalOpen(true)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-rose-700 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Bulk Delete ({selectedEventIds.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEventIds([])}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-[13px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Events Table */}
           <div className="overflow-hidden rounded-xl border border-slate-200 bg-white">
@@ -1542,6 +2016,15 @@ export const EventsIntelDashboardView: React.FC<
               <table className="w-full border-collapse text-left">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-[13px] font-bold uppercase tracking-wider text-slate-600">
+                    <th className="w-10 px-3 py-3.5 text-center">
+                      <input
+                        type="checkbox"
+                        checked={allOnPageSelected}
+                        onChange={toggleSelectAllOnPage}
+                        aria-label="Select all events on this page"
+                        className="h-4 w-4 rounded border-slate-300 text-indigo-700 focus:ring-indigo-500 cursor-pointer"
+                      />
+                    </th>
                     <th className="px-4 py-3.5">Event &amp; Official Website</th>
                     <th className="px-4 py-3.5">Category &amp; Format</th>
                     <th className="px-4 py-3.5">Country &amp; City</th>
@@ -1556,17 +2039,17 @@ export const EventsIntelDashboardView: React.FC<
                   {loadingEvents ? (
                     <tr>
                       <td
-                        colSpan={6}
+                        colSpan={7}
                         className="px-4 py-12 text-center text-slate-500"
                       >
                         <Loader2 className="mx-auto mb-2 h-5 w-5 animate-spin" />
-                        Loading verified events...
+                        Loading events...
                       </td>
                     </tr>
                   ) : eventsData.items.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={6}
+                        colSpan={7}
                         className="px-4 py-12 text-center text-slate-600"
                       >
                         No events matched the current filters. Clear filters or
@@ -1578,24 +2061,53 @@ export const EventsIntelDashboardView: React.FC<
                       </td>
                     </tr>
                   ) : (
-                    eventsData.items.map((evt) => (
+                    eventsData.items.map((evt) => {
+                      const isSelected = selectedEventIds.includes(evt.id);
+                      const isUnverified = evt.verificationStatus === "unverified";
+                      return (
                       <tr
                         key={evt.id}
-                        className="hover:bg-slate-50/80 transition-colors align-top"
+                        className={`transition-colors align-top ${
+                          isSelected
+                            ? "bg-indigo-50/50 hover:bg-indigo-50/70"
+                            : "hover:bg-slate-50/80"
+                        }`}
                       >
+                        <td className="px-3 py-3.5 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectEvent(evt.id)}
+                            aria-label={`Select ${evt.name}`}
+                            className="mt-1 h-4 w-4 rounded border-slate-300 text-indigo-700 focus:ring-indigo-500 cursor-pointer"
+                          />
+                        </td>
                         <td className="px-4 py-3.5 max-w-[340px]">
                           <p className="font-bold text-slate-950 leading-snug">
                             {evt.name}
                           </p>
-                          <a
-                            href={evt.website}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="mt-1 inline-flex items-center gap-1 text-[14px] font-medium text-indigo-700 hover:underline break-all"
-                          >
-                            {cleanHostname(evt.website)}
-                            <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                          </a>
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <a
+                              href={evt.website}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[14px] font-medium text-indigo-700 hover:underline break-all"
+                            >
+                              {cleanHostname(evt.website)}
+                              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+                            </a>
+                            {isUnverified && (
+                              <span
+                                title={
+                                  evt.verificationReason ||
+                                  "Generic or unverified website — click Edit to add the exact event page URL."
+                                }
+                                className="inline-flex items-center rounded border border-amber-300 bg-amber-50 px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-amber-800"
+                              >
+                                Unverified URL
+                              </span>
+                            )}
+                          </div>
                           <p className="mt-0.5 text-[13px] text-slate-500">
                             {evt.organizer}
                           </p>
@@ -1699,7 +2211,8 @@ export const EventsIntelDashboardView: React.FC<
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1724,7 +2237,14 @@ export const EventsIntelDashboardView: React.FC<
                   <strong className="font-mono text-slate-950 tabular-nums">
                     {eventsData.total.toLocaleString()}
                   </strong>{" "}
-                  verified events
+                  {eventConcludedOnly
+                    ? "concluded "
+                    : ""}
+                  {eventVerificationFilter === "unverified"
+                    ? "unverified events"
+                    : eventVerificationFilter === "verified"
+                      ? "verified events"
+                      : "events"}
                 </span>
                 <select
                   value={eventLimit}
@@ -1735,9 +2255,9 @@ export const EventsIntelDashboardView: React.FC<
                   aria-label="Rows per page"
                   className="rounded border border-slate-300 bg-white px-2 py-1 text-[13px] font-medium"
                 >
-                  <option value={25}>25 / page</option>
-                  <option value={50}>50 / page</option>
                   <option value={100}>100 / page</option>
+                  <option value={200}>200 / page</option>
+                  <option value={500}>500 / page</option>
                 </select>
               </div>
 
@@ -2384,9 +2904,9 @@ export const EventsIntelDashboardView: React.FC<
                   aria-label="Rows per page"
                   className="rounded border border-slate-300 bg-white px-2 py-1 text-[13px] font-medium"
                 >
-                  <option value={25}>25 / page</option>
-                  <option value={50}>50 / page</option>
                   <option value={100}>100 / page</option>
+                  <option value={200}>200 / page</option>
+                  <option value={500}>500 / page</option>
                 </select>
               </div>
 
@@ -2445,13 +2965,113 @@ export const EventsIntelDashboardView: React.FC<
               </button>
             </div>
 
-            <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-[14px] text-indigo-950">
-              <strong>Active Date Window:</strong>{" "}
-              {scanWindow?.label || "Jan 2025 – Dec 2027"}{" "}
-              <span className="font-mono text-[13px] text-indigo-700">
-                ({scanWindow?.startDate} → {scanWindow?.endDate})
-              </span>
-            </div>
+            {(() => {
+              const p = scanTimeframeMode === "prev-6-next-6" ? 6 : scanPrevMonths;
+              const n = scanTimeframeMode === "prev-6-next-6" ? 6 : scanNextMonths;
+              const nowD = new Date();
+              const startD = new Date(nowD.getTime());
+              startD.setUTCMonth(startD.getUTCMonth() - p);
+              const endD = new Date(nowD.getTime());
+              endD.setUTCMonth(endD.getUTCMonth() + n);
+              const sIso = startD.toISOString().slice(0, 10);
+              const eIso = endD.toISOString().slice(0, 10);
+              return (
+                <div className="space-y-2.5">
+                  <label className="block text-[14px] font-semibold text-slate-800">
+                    Scan Timeframe
+                  </label>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => setScanTimeframeMode("prev-6-next-6")}
+                      className={`rounded-lg border p-3 text-left cursor-pointer ${
+                        scanTimeframeMode === "prev-6-next-6"
+                          ? "border-indigo-700 bg-indigo-50 text-indigo-950"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <p className="text-[14px] font-bold">
+                        Previous 6M + Next 6M
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] text-slate-600">
+                        Scan the past 6 months and upcoming 6 months together.
+                      </p>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setScanTimeframeMode("relative-months")}
+                      className={`rounded-lg border p-3 text-left cursor-pointer ${
+                        scanTimeframeMode === "relative-months"
+                          ? "border-indigo-700 bg-indigo-50 text-indigo-950"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      <p className="text-[14px] font-bold">
+                        Custom Previous / Next Months
+                      </p>
+                      <p className="mt-0.5 text-[12.5px] text-slate-600">
+                        Choose 1–12 previous months and 1–12 next months.
+                      </p>
+                    </button>
+                  </div>
+
+                  {scanTimeframeMode === "relative-months" && (
+                    <div className="grid grid-cols-1 gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-[13px] font-semibold text-slate-700 mb-1">
+                          Previous Months (1–12)
+                        </label>
+                        <select
+                          value={scanPrevMonths}
+                          onChange={(e) =>
+                            setScanPrevMonths(Number(e.target.value))
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[14px] font-medium text-slate-900"
+                        >
+                          {Array.from({ length: 12 }, (_, i) => i + 1).map(
+                            (m) => (
+                              <option key={m} value={m}>
+                                Previous {m} {m === 1 ? "Month" : "Months"}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[13px] font-semibold text-slate-700 mb-1">
+                          Next Months (1–12)
+                        </label>
+                        <select
+                          value={scanNextMonths}
+                          onChange={(e) =>
+                            setScanNextMonths(Number(e.target.value))
+                          }
+                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[14px] font-medium text-slate-900"
+                        >
+                          {Array.from({ length: 12 }, (_, i) => i + 1).map(
+                            (m) => (
+                              <option key={m} value={m}>
+                                Next {m} {m === 1 ? "Month" : "Months"}
+                              </option>
+                            )
+                          )}
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-2 text-[13.5px] text-indigo-950">
+                    <strong>Selected Scan Window:</strong>{" "}
+                    Previous {p} {p === 1 ? "Month" : "Months"} + Next {n}{" "}
+                    {n === 1 ? "Month" : "Months"}{" "}
+                    <span className="font-mono text-[12.5px] text-indigo-700">
+                      ({sIso} → {eIso})
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="space-y-4">
               <div>
@@ -2578,6 +3198,186 @@ export const EventsIntelDashboardView: React.FC<
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL: CONFIRM DELETE CATEGORY BUCKETS ==================== */}
+      {deleteBucketsModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-rose-100 text-rose-700 shrink-0">
+                  <Trash2 className="h-4 w-4" />
+                </span>
+                <h2 className="text-lg font-bold text-slate-950 font-display">
+                  Delete Category Bucket
+                  {(deleteBucketsImpact?.categories.length ?? eventCategories.length) > 1
+                    ? "s"
+                    : ""}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={deletingBuckets}
+                onClick={() => {
+                  setDeleteBucketsModalOpen(false);
+                  setDeleteBucketsImpact(null);
+                }}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3 text-[14px] text-slate-700">
+              <p>
+                You are about to permanently remove the following category
+                bucket(s):
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {(deleteBucketsImpact?.categories || eventCategories).map(
+                  (cat) => (
+                    <span
+                      key={cat}
+                      className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1 text-[13px] font-semibold text-rose-800"
+                    >
+                      {cat}
+                    </span>
+                  )
+                )}
+              </div>
+
+              {loadingBucketsImpact ? (
+                <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-[13.5px] text-slate-600">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Calculating events and sponsors to delete...
+                </div>
+              ) : (
+                <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-3.5 py-3 text-[13.5px] text-rose-950 space-y-1">
+                  <p>
+                    This will permanently delete{" "}
+                    <strong className="font-mono">
+                      {(deleteBucketsImpact?.eventCount ?? 0).toLocaleString()}
+                    </strong>{" "}
+                    event(s),{" "}
+                    <strong className="font-mono">
+                      {(deleteBucketsImpact?.sponsorCount ?? 0).toLocaleString()}
+                    </strong>{" "}
+                    sponsor(s)/exhibitor(s), and{" "}
+                    <strong className="font-mono">
+                      {(deleteBucketsImpact?.speakerCount ?? 0).toLocaleString()}
+                    </strong>{" "}
+                    speaker(s) in these bucket(s).
+                  </p>
+                  <p className="text-[12.5px] text-rose-800">
+                    Deleted buckets are synced with your Cloud Firestore Vault
+                    and will not re-appear after updates or future scans.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={deletingBuckets}
+                onClick={() => {
+                  setDeleteBucketsModalOpen(false);
+                  setDeleteBucketsImpact(null);
+                }}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-[14px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={loadingBucketsImpact || deletingBuckets}
+                onClick={() => void handleConfirmDeleteBuckets()}
+                className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-[14px] font-semibold text-white hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+              >
+                {deletingBuckets ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Deleting...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-4 w-4" />
+                    Delete Permanently
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MODAL: CONFIRM BULK DELETE EVENTS ==================== */}
+      {bulkDeleteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="inline-flex h-9 w-9 items-center justify-center rounded-lg bg-rose-100 text-rose-700 shrink-0">
+                  <Trash2 className="h-4 w-4" />
+                </span>
+                <h2 className="text-lg font-bold text-slate-950 font-display">
+                  Delete {selectedEventIds.length} Selected Event
+                  {selectedEventIds.length === 1 ? "" : "s"}
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setBulkDeleteModalOpen(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="rounded-lg border border-rose-200 bg-rose-50/70 px-3.5 py-3 text-[13.5px] text-rose-950 space-y-1">
+              <p>
+                This will permanently delete{" "}
+                <strong className="font-mono">{selectedEventIds.length}</strong>{" "}
+                selected event(s) along with all linked sponsors, exhibitors, and
+                speakers from your workspace and Cloud Firestore Vault.
+              </p>
+              <p className="text-[12.5px] text-rose-800">
+                This action cannot be undone.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => setBulkDeleteModalOpen(false)}
+                className="rounded-lg border border-slate-300 px-4 py-2 text-[14px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkDeleting}
+                onClick={() => void handleConfirmBulkDeleteEvents()}
+                className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-[14px] font-semibold text-white hover:bg-rose-700 disabled:opacity-60 cursor-pointer"
+              >
+                {bulkDeleting ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Deleting...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-4 w-4" />
+                    Delete Permanently
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

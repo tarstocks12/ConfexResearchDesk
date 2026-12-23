@@ -13,6 +13,7 @@ export type NavSection =
   | "projects"
   | "events-intel"
   | "events-speakers"
+  | "news-prospects"
   | "control"
   | "sponsors"
   | "pitches"
@@ -237,6 +238,8 @@ export type ScanWindowPreset =
   | "next-2m"
   | "next-3m"
   | "next-6m"
+  | "prev-6-next-6"
+  | "relative-months"
   | "custom";
 
 export interface ScanDateWindow {
@@ -262,6 +265,8 @@ export interface TrackedTechEventItem {
   brandFit: "GTN" | "CTE" | "GTN & CTE";
   estimatedScale: string;
   source: string;
+  verificationStatus?: "verified" | "unverified";
+  verificationReason?: string;
   sponsorCount: number;
   speakerCount?: number;
   relevantSponsorCount?: number;
@@ -325,6 +330,9 @@ export interface EventsIntelRefreshLog {
 
 export interface EventsIntelOverview {
   totalEvents: number;
+  verifiedEventsCount?: number;
+  unverifiedEventsCount?: number;
+  concludedEventsCount?: number;
   totalSponsors: number;
   gtnCteRelevantSponsors: number;
   uniqueSponsorCompanies: number;
@@ -409,6 +417,73 @@ export interface SpeakersIntelOverview {
     speakersAddedThisRun: number;
     eventsProcessed: number;
     totalEventsQueued?: number;
+    lastError: string | null;
+  };
+}
+
+export type NewsSignalType =
+  | "Startup Funding"
+  | "Product Launch"
+  | "Market Expansion"
+  | "Strategic Partnership"
+  | "Press Release"
+  | "Enterprise News";
+
+export interface NewsProspectArticle {
+  id: string;
+  title: string;
+  url: string;
+  publisher: string;
+  publisherUrl?: string;
+  publishedAt: string;
+  signalType: NewsSignalType;
+  fundingAmount?: string;
+  summary: string;
+  verifiedSource: "Google News RSS Verified";
+}
+
+export interface NewsSponsorProspectItem {
+  id: string;
+  companyName: string;
+  companyWebsite?: string;
+  canonicalKey: string;
+  category: string;
+  country: string;
+  isStartupFunding: boolean;
+  latestFundingAmount?: string;
+  latestSignalType: NewsSignalType;
+  latestArticleDate: string;
+  articles: NewsProspectArticle[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NewsProspectsOverview {
+  totalCompanies: number;
+  totalUniqueArticles: number;
+  startupFundingCompanies: number;
+  defaultMarkets: string[];
+  excludedByDefaultMarkets: string[];
+  allMarkets: string[];
+  categories: string[];
+  categoryCounts: Record<string, number>;
+  countryCounts: Record<string, number>;
+  retentionMonths: number;
+  cutoffDate: string;
+  lastScanAt: string | null;
+  job: {
+    running: boolean;
+    cancelRequested: boolean;
+    startedAt: string | null;
+    lookbackMonths?: number;
+    currentStep: string;
+    progressPct: number;
+    feedsChecked: number;
+    totalFeeds: number;
+    articlesFetched: number;
+    companiesAdded: number;
+    articlesAdded: number;
+    duplicatesSkipped: number;
     lastError: string | null;
   };
 }

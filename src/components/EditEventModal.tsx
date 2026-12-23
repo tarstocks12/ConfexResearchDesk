@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { Pencil, Loader2, X, Sparkles, Save } from "lucide-react";
+import { Pencil, Loader2, X, Sparkles, Save, ShieldCheck, AlertCircle } from "lucide-react";
 import { notifyCloudDataChanged } from "../lib/cloudSync";
 
 export interface EditableEventRecord {
@@ -58,9 +58,14 @@ export const EditEventModal: React.FC<EditEventModalProps> = ({
   const [brandFit, setBrandFit] = useState<"GTN" | "CTE" | "GTN & CTE">(
     "GTN & CTE"
   );
-  const [savingMode, setSavingMode] = useState<null | "save" | "reextract">(
-    null
-  );
+  const [savingMode, setSavingMode] = useState<
+    null | "save" | "reextract" | "paste-extract"
+  >(null);
+  const [pastedContent, setPastedContent] = useState("");
+  const [pastedContentKind, setPastedContentKind] = useState<
+    "sponsors" | "speakers" | "both"
+  >(defaultReExtractMode);
+  const [pasteError, setPasteError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!event) return;
@@ -75,7 +80,10 @@ export const EditEventModal: React.FC<EditEventModalProps> = ({
     setDates(event.dates || "");
     setOrganizer(event.organizer || "");
     setBrandFit(event.brandFit || "GTN & CTE");
-  }, [event]);
+    setPastedContent("");
+    setPastedContentKind(defaultReExtractMode);
+    setPasteError(null);
+  }, [event, defaultReExtractMode]);
 
   if (!event) return null;
 
@@ -126,6 +134,86 @@ export const EditEventModal: React.FC<EditEventModalProps> = ({
       await onSaved(summary);
     } catch (err) {
       onError(err instanceof Error ? err.message : "Failed to save event changes.");
+    } finally {
+      setSavingMode(null);
+    }
+  };
+
+  const submitSaveAndExtractPasted = async () => {
+    const trimmed = pastedContent.trim();
+    if (trimmed.length < 25) {
+      setPasteError(
+        "Please paste copied text or HTML from the official event page (at least 25 characters)."
+      );
+      return;
+    }
+    setPasteError(null);
+    setSavingMode("paste-extract");
+    try {
+      const saveRes = await fetch(
+        `/api/events-intel/events/${encodeURIComponent(event.id)}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name,
+            website,
+            sponsorsUrl: sponsorsUrl.trim(),
+            speakersUrl: speakersUrl.trim(),
+            country,
+            city,
+            category,
+            format,
+            dates,
+            organizer,
+            brandFit,
+            reExtract: "none",
+          }),
+        }
+      );
+      const saveData = await saveRes.json();
+      if (!saveRes.ok) {
+        throw new Error(saveData.error || "Could not update event.");
+      }
+
+      const extRes = await fetch("/api/events-intel/extract-from-pasted-content", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          eventId: event.id,
+          country,
+          category,
+          contentKind: pastedContentKind,
+          rawContent: pastedContent,
+        }),
+      });
+      const extData = await extRes.json();
+      if (!extRes.ok) {
+        throw new Error(
+          extData.error ||
+            "Could not extract verbatim records from pasted content."
+        );
+      }
+
+      const parts: string[] = [];
+      if (pastedContentKind === "sponsors" || pastedContentKind === "both") {
+        parts.push(`+${extData.sponsorsAdded ?? 0} verbatim sponsor(s)`);
+      }
+      if (pastedContentKind === "speakers" || pastedContentKind === "both") {
+        parts.push(`+${extData.speakersAdded ?? 0} verbatim speaker(s)`);
+      }
+
+      const summary = `Updated "${saveData.event.name}" and extracted ${parts.join(" & ")} — 100% verified from your pasted official page.`;
+      notifyCloudDataChanged();
+      onClose();
+      await onSaved(summary);
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Failed to save and extract verbatim content.";
+      setPasteError(msg);
+      onError(msg);
     } finally {
       setSavingMode(null);
     }
@@ -320,6 +408,80 @@ export const EditEventModal: React.FC<EditEventModalProps> = ({
             </div>
           </div>
 
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4 space-y-3">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <label className="flex items-center gap-1.5 text-[13px] font-bold text-slate-800">
+                  <ShieldCheck className="h-4 w-4 text-emerald-700 shrink-0" />
+                  Paste Copied Official Page Text or HTML *
+                </label>
+                <p className="text-[12px] text-slate-600 mt-0.5">
+                  Optional for normal edits. Use for Cloudflare-protected sites: copy page text (Ctrl+A, Ctrl+C) or raw HTML to extract 100% verbatim records for this event.
+                </p>
+              </div>
+              <select
+                value={pastedContentKind}
+                onChange={(e) =>
+                  setPastedContentKind(
+                    e.target.value as "sponsors" | "speakers" | "both"
+                  )
+                }
+                aria-label="What did you copy"
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[12.5px] font-semibold text-slate-900 shrink-0"
+              >
+                <option value="sponsors">Sponsors &amp; Exhibitors Page</option>
+                <option value="speakers">Speakers / Agenda Page</option>
+                <option value="both">Both Sponsors &amp; Speakers</option>
+              </select>
+            </div>
+
+            <textarea
+              rows={5}
+              value={pastedContent}
+              onChange={(e) => {
+                setPastedContent(e.target.value);
+                if (pasteError) setPasteError(null);
+              }}
+              placeholder="Open the official page in your browser, press Ctrl+A then Ctrl+C (or paste raw HTML), and paste here..."
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-[12.5px] text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[12px] text-slate-500">
+                {pastedContent.trim().length > 0
+                  ? `${pastedContent.trim().length.toLocaleString()} characters pasted`
+                  : "Accepts plain browser text (Ctrl+A, Ctrl+C) or raw HTML (View Source / Copy Element)"}
+              </span>
+              {pastedContent.trim().length > 0 && (
+                <button
+                  type="button"
+                  disabled={savingMode !== null || pastedContent.trim().length < 25}
+                  onClick={() => void submitSaveAndExtractPasted()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-[13px] font-bold text-white hover:bg-emerald-800 disabled:opacity-50 cursor-pointer"
+                >
+                  {savingMode === "paste-extract" ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      Extracting Verbatim...
+                    </>
+                  ) : (
+                    <>
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Save &amp; Extract Verbatim
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
+
+            {pasteError && (
+              <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[12.5px] font-medium text-rose-900">
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5 text-rose-700" />
+                <span>{pasteError}</span>
+              </div>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-200 pt-4">
             <button
               type="button"
@@ -343,13 +505,19 @@ export const EditEventModal: React.FC<EditEventModalProps> = ({
             <button
               type="button"
               disabled={savingMode !== null}
-              onClick={() => void submitUpdate(defaultReExtractMode)}
+              onClick={() =>
+                pastedContent.trim().length >= 25
+                  ? void submitSaveAndExtractPasted()
+                  : void submitUpdate(defaultReExtractMode)
+              }
               className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-[14px] font-semibold text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
             >
-              {savingMode === "reextract" ? (
+              {savingMode === "reextract" || savingMode === "paste-extract" ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Saving &amp; Crawling Updated URL...
+                  {savingMode === "paste-extract"
+                    ? "Saving & Extracting Pasted Content..."
+                    : "Saving & Crawling Updated URL..."}
                 </>
               ) : (
                 <>

@@ -1,15 +1,15 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import {
-  BrandRelevance,
+  type BrandRelevance,
   EVENT_CATEGORIES,
-  EventCategory,
-  EventTypeFormat,
+  type EventCategory,
+  type EventTypeFormat,
   TARGET_COUNTRIES,
-  TargetCountry,
-  VerificationMethod,
+  type TargetCountry,
+  type VerificationMethod,
   isValidPublicHttpUrl,
   normalizeUrl,
-} from "./eventsIntelStore.js";
+} from "./eventsIntelStore.ts";
 
 const PRIMARY_VISION_MODEL = "gemini-4-hydrogen";
 const FALLBACK_VISION_MODEL = "gemini-3.1-flash-lite";
