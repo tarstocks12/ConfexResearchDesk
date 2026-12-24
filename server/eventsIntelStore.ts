@@ -92,6 +92,30 @@ export interface TrackedTechEvent {
   userManaged?: boolean;
 }
 
+export type DeletedEventReason =
+  | "Irrelevant"
+  | "Fake / Outdated"
+  | "Duplicate"
+  | "Manual Blacklist"
+  | "Deleted";
+
+export interface DeletedEventRecord {
+  id: string;
+  name: string;
+  canonicalKey: string;
+  baseNameKey: string;
+  country: TargetCountry;
+  category: EventCategory;
+  format?: string;
+  dates?: string;
+  organizer?: string;
+  website?: string;
+  reason: DeletedEventReason;
+  blacklisted: boolean;
+  deletedAt: string;
+  source?: string;
+}
+
 const GENERIC_ORGANIZER_HOSTS = new Set<string>([
   "w.media",
   "tradepassglobal.com",
@@ -567,6 +591,7 @@ export interface EventsIntelDatabase {
   nextSundayRefreshAt: string;
   scanWindow: ScanDateWindow;
   deletedCategories?: EventCategory[];
+  deletedEvents?: DeletedEventRecord[];
   events: TrackedTechEvent[];
   sponsors: TrackedEventSponsor[];
   speakers: TrackedEventSpeaker[];
@@ -3730,6 +3755,9 @@ function upgradeExistingDb(db: EventsIntelDatabase): EventsIntelDatabase {
   if (!Array.isArray(db.deletedCategories)) {
     db.deletedCategories = [];
   }
+  if (!Array.isArray(db.deletedEvents)) {
+    db.deletedEvents = [];
+  }
   const deletedCategorySet = new Set<string>(db.deletedCategories);
 
   const needsV6EventPurge = (db.version || 0) < 6;
@@ -4005,6 +4033,15 @@ export function mergeDiscoveredEvents(
 
     const dedupKey = `${slugKey(cleanName)}::${item.country.toLowerCase()}`;
     if (existingKeys.has(dedupKey)) continue;
+    if (
+      isEventBlacklisted(db, {
+        name: cleanName,
+        country: item.country,
+        website: cleanUrl,
+      })
+    ) {
+      continue;
+    }
 
     const category: EventCategory = EVENT_CATEGORIES.includes(item.category)
       ? item.category
@@ -4389,10 +4426,12 @@ export function exportCloudSyncRecords(): {
   events: TrackedTechEvent[];
   sponsors: TrackedEventSponsor[];
   speakers: TrackedEventSpeaker[];
+  deletedEvents: DeletedEventRecord[];
   counts: {
     events: number;
     sponsors: number;
     speakers: number;
+    deletedEvents: number;
     totalEvents: number;
     totalSponsors: number;
     totalSpeakers: number;
@@ -4403,6 +4442,7 @@ export function exportCloudSyncRecords(): {
   // Export all user-added, edited, scanned, or imported sponsors & speakers
   const sponsors = db.sponsors.filter((s) => Boolean(s.userManaged));
   const speakers = (db.speakers || []).filter((s) => Boolean(s.userManaged));
+  const deletedEvents = Array.isArray(db.deletedEvents) ? db.deletedEvents : [];
 
   // Include all user-managed events PLUS any baseline parent event referenced by a userManaged sponsor or speaker
   // so Firestore's Global Consistency Invariant (hasParentEvent) is always satisfied.
@@ -4418,10 +4458,12 @@ export function exportCloudSyncRecords(): {
     events,
     sponsors,
     speakers,
+    deletedEvents,
     counts: {
       events: events.length,
       sponsors: sponsors.length,
       speakers: speakers.length,
+      deletedEvents: deletedEvents.length,
       totalEvents: db.events.length,
       totalSponsors: db.sponsors.length,
       totalSpeakers: (db.speakers || []).length,
@@ -4433,6 +4475,7 @@ export function hydrateFromCloudRecords(payload: {
   events?: Partial<TrackedTechEvent>[];
   sponsors?: Partial<TrackedEventSponsor>[];
   speakers?: Partial<TrackedEventSpeaker>[];
+  deletedEvents?: Partial<DeletedEventRecord>[];
 }): {
   eventsRestored: number;
   eventsUpdated: number;
@@ -4459,6 +4502,56 @@ export function hydrateFromCloudRecords(payload: {
   // Remap cloud eventId -> local eventId only if a name+country match already exists under a baseline ID
   const eventIdRemap = new Map<string, string>();
 
+  if (!Array.isArray(db.deletedEvents)) db.deletedEvents = [];
+
+  // 0. Merge cloud-persisted deleted/blacklisted events FIRST so they are suppressed below
+  if (Array.isArray(payload.deletedEvents) && payload.deletedEvents.length > 0) {
+    const existingDelIds = new Set(db.deletedEvents.map((d) => d.id));
+    const existingDelKeys = new Set(db.deletedEvents.map((d) => d.canonicalKey));
+    for (const rawDel of payload.deletedEvents) {
+      const delId = String(rawDel.id || "").trim();
+      const delName = String(rawDel.name || "").trim();
+      if (!delId || !delName) continue;
+      const delCountry = TARGET_COUNTRIES.includes(rawDel.country as TargetCountry)
+        ? (rawDel.country as TargetCountry)
+        : "India";
+      const delCategory = EVENT_CATEGORIES.includes(rawDel.category as EventCategory)
+        ? (rawDel.category as EventCategory)
+        : "Enterprise Technology";
+      const canonicalKey =
+        String(rawDel.canonicalKey || "").trim() ||
+        `${slugKey(delName)}::${delCountry.toLowerCase()}`;
+      if (existingDelIds.has(delId) || existingDelKeys.has(canonicalKey)) {
+        continue;
+      }
+      db.deletedEvents.unshift({
+        id: delId,
+        name: delName.slice(0, 240),
+        canonicalKey: canonicalKey.slice(0, 200),
+        baseNameKey:
+          String(rawDel.baseNameKey || "").trim().slice(0, 180) ||
+          buildEventBaseNameKey(delName),
+        country: delCountry,
+        category: delCategory,
+        ...(rawDel.format ? { format: String(rawDel.format).slice(0, 40) } : {}),
+        ...(rawDel.dates ? { dates: String(rawDel.dates).slice(0, 160) } : {}),
+        ...(rawDel.organizer
+          ? { organizer: String(rawDel.organizer).slice(0, 200) }
+          : {}),
+        ...(rawDel.website && isValidPublicHttpUrl(String(rawDel.website))
+          ? { website: normalizeUrl(String(rawDel.website)).slice(0, 500) }
+          : {}),
+        reason: normalizeDeletedEventReason(rawDel.reason),
+        blacklisted: rawDel.blacklisted !== false,
+        deletedAt: String(rawDel.deletedAt || now),
+        ...(rawDel.source ? { source: String(rawDel.source).slice(0, 160) } : {}),
+      });
+      existingDelIds.add(delId);
+      existingDelKeys.add(canonicalKey);
+      changed = true;
+    }
+  }
+
   // 1. Additive & non-destructive merge of cloud events
   for (const raw of payload.events || []) {
     const id = String(raw.id || "").trim();
@@ -4475,6 +4568,17 @@ export function hydrateFromCloudRecords(payload: {
       ? (raw.category as EventCategory)
       : "Enterprise Technology";
     if ((db.deletedCategories || []).includes(category)) continue;
+
+    if (
+      isEventBlacklisted(db, {
+        id,
+        name,
+        country,
+        website,
+      })
+    ) {
+      continue;
+    }
 
     const dedupKey = `${slugKey(name)}::${country.toLowerCase()}`;
     const existing = eventById.get(id) || eventByKey.get(dedupKey);
@@ -4712,13 +4816,141 @@ export function hydrateFromCloudRecords(payload: {
   };
 }
 
-export function deleteEventById(eventId: string): {
+const VALID_DELETED_REASONS: readonly DeletedEventReason[] = [
+  "Irrelevant",
+  "Fake / Outdated",
+  "Duplicate",
+  "Manual Blacklist",
+  "Deleted",
+];
+
+function normalizeDeletedEventReason(raw: unknown): DeletedEventReason {
+  const s = String(raw || "").trim();
+  const match = VALID_DELETED_REASONS.find(
+    (r) => r.toLowerCase() === s.toLowerCase()
+  );
+  return match || "Deleted";
+}
+
+export function buildEventBaseNameKey(name: string): string {
+  const stripped = String(name || "")
+    .toLowerCase()
+    .replace(/\b(201\d|202\d|203\d)\b/g, " ")
+    .replace(/\b(\d{1,2}(?:st|nd|rd|th))\s*(annual|edition)?\b/g, " ")
+    .replace(/\bedition\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return slugKey(stripped || name).slice(0, 180);
+}
+
+function normalizeEventUrlKeyForBlacklist(raw: string | undefined): string {
+  if (!raw) return "";
+  try {
+    const u = new URL(normalizeUrl(raw));
+    const host = u.hostname.replace(/^www\./i, "").toLowerCase();
+    const pathname = u.pathname.replace(/\/+$/, "").toLowerCase();
+    if (!host) return "";
+    // Never blacklist a bare generic organizer root homepage alone
+    const isGenericRoot =
+      GENERIC_LISTING_PATHS.has(pathname || "/") &&
+      [...GENERIC_ORGANIZER_HOSTS].some(
+        (h) => host === h || host.endsWith(`.${h}`)
+      );
+    if (isGenericRoot) return "";
+    return `${host}${pathname}`;
+  } catch {
+    return "";
+  }
+}
+
+export function isEventBlacklisted(
+  db: EventsIntelDatabase,
+  candidate: { id?: string; name: string; country: string; website?: string }
+): boolean {
+  const list = Array.isArray(db.deletedEvents) ? db.deletedEvents : [];
+  if (list.length === 0) return false;
+  const active = list.filter((d) => d.blacklisted !== false);
+  if (active.length === 0) return false;
+
+  const candId = String(candidate.id || "").trim();
+  const candCountry = String(candidate.country || "").trim().toLowerCase();
+  const candCanonical = `${slugKey(candidate.name)}::${candCountry}`;
+  const candBase = buildEventBaseNameKey(candidate.name);
+  const candUrlKey = normalizeEventUrlKeyForBlacklist(candidate.website);
+
+  return active.some((d) => {
+    if (candId && d.id === candId) return true;
+    if (d.canonicalKey === candCanonical) return true;
+    if (
+      candBase &&
+      candBase.length >= 5 &&
+      d.baseNameKey === candBase &&
+      d.country.toLowerCase() === candCountry
+    ) {
+      return true;
+    }
+    if (candUrlKey && d.website) {
+      const blockedUrlKey = normalizeEventUrlKeyForBlacklist(d.website);
+      if (blockedUrlKey && blockedUrlKey === candUrlKey) return true;
+    }
+    return false;
+  });
+}
+
+function recordDeletedEventInDb(
+  db: EventsIntelDatabase,
+  evt: TrackedTechEvent,
+  reason: DeletedEventReason = "Deleted",
+  blacklisted = true
+): DeletedEventRecord {
+  if (!Array.isArray(db.deletedEvents)) db.deletedEvents = [];
+  const canonicalKey = `${slugKey(evt.name)}::${evt.country.toLowerCase()}`;
+  const baseNameKey = buildEventBaseNameKey(evt.name);
+  const now = new Date().toISOString();
+
+  const existing = db.deletedEvents.find(
+    (d) => d.id === evt.id || d.canonicalKey === canonicalKey
+  );
+  if (existing) {
+    existing.blacklisted = blacklisted;
+    existing.reason = reason;
+    existing.deletedAt = now;
+    if (evt.website) existing.website = evt.website;
+    return existing;
+  }
+
+  const record: DeletedEventRecord = {
+    id: evt.id,
+    name: evt.name.slice(0, 240),
+    canonicalKey: canonicalKey.slice(0, 200),
+    baseNameKey,
+    country: evt.country,
+    category: evt.category,
+    ...(evt.format ? { format: evt.format } : {}),
+    ...(evt.dates ? { dates: evt.dates.slice(0, 160) } : {}),
+    ...(evt.organizer ? { organizer: evt.organizer.slice(0, 200) } : {}),
+    ...(evt.website ? { website: evt.website.slice(0, 500) } : {}),
+    reason,
+    blacklisted,
+    deletedAt: now,
+    ...(evt.source ? { source: evt.source.slice(0, 160) } : {}),
+  };
+  db.deletedEvents.unshift(record);
+  return record;
+}
+
+export function deleteEventById(
+  eventId: string,
+  reason: DeletedEventReason = "Deleted"
+): {
   deleted: boolean;
   deletedSponsorIds: string[];
   deletedSpeakerIds: string[];
+  deletedRecord: DeletedEventRecord | null;
   totalEvents: number;
   totalSponsors: number;
   totalSpeakers: number;
+  totalDeletedEvents: number;
 } {
   const db = loadEventsIntelDb();
   const idx = db.events.findIndex((e) => e.id === eventId);
@@ -4727,12 +4959,16 @@ export function deleteEventById(eventId: string): {
       deleted: false,
       deletedSponsorIds: [],
       deletedSpeakerIds: [],
+      deletedRecord: null,
       totalEvents: db.events.length,
       totalSponsors: db.sponsors.length,
       totalSpeakers: (db.speakers || []).length,
+      totalDeletedEvents: (db.deletedEvents || []).length,
     };
   }
-  db.events.splice(idx, 1);
+  const [removedEvent] = db.events.splice(idx, 1);
+  const deletedRecord = recordDeletedEventInDb(db, removedEvent, reason, true);
+
   const deletedSponsorIds: string[] = [];
   db.sponsors = db.sponsors.filter((s) => {
     if (s.eventId === eventId) {
@@ -4754,20 +4990,27 @@ export function deleteEventById(eventId: string): {
     deleted: true,
     deletedSponsorIds,
     deletedSpeakerIds,
+    deletedRecord,
     totalEvents: db.events.length,
     totalSponsors: db.sponsors.length,
     totalSpeakers: db.speakers.length,
+    totalDeletedEvents: (db.deletedEvents || []).length,
   };
 }
 
-export function deleteEventsByIds(rawEventIds: string[]): {
+export function deleteEventsByIds(
+  rawEventIds: string[],
+  reason: DeletedEventReason = "Deleted"
+): {
   deletedCount: number;
   deletedEventIds: string[];
   deletedSponsorIds: string[];
   deletedSpeakerIds: string[];
+  deletedRecords: DeletedEventRecord[];
   totalEvents: number;
   totalSponsors: number;
   totalSpeakers: number;
+  totalDeletedEvents: number;
 } {
   const db = loadEventsIntelDb();
   const idSet = new Set(
@@ -4781,18 +5024,22 @@ export function deleteEventsByIds(rawEventIds: string[]): {
       deletedEventIds: [],
       deletedSponsorIds: [],
       deletedSpeakerIds: [],
+      deletedRecords: [],
       totalEvents: db.events.length,
       totalSponsors: db.sponsors.length,
       totalSpeakers: (db.speakers || []).length,
+      totalDeletedEvents: (db.deletedEvents || []).length,
     };
   }
 
   const deletedEventIds: string[] = [];
   const deletedEventIdSet = new Set<string>();
+  const deletedRecords: DeletedEventRecord[] = [];
   db.events = db.events.filter((e) => {
     if (idSet.has(e.id)) {
       deletedEventIds.push(e.id);
       deletedEventIdSet.add(e.id);
+      deletedRecords.push(recordDeletedEventInDb(db, e, reason, true));
       return false;
     }
     return true;
@@ -4804,9 +5051,11 @@ export function deleteEventsByIds(rawEventIds: string[]): {
       deletedEventIds: [],
       deletedSponsorIds: [],
       deletedSpeakerIds: [],
+      deletedRecords: [],
       totalEvents: db.events.length,
       totalSponsors: db.sponsors.length,
       totalSpeakers: (db.speakers || []).length,
+      totalDeletedEvents: (db.deletedEvents || []).length,
     };
   }
 
@@ -4834,9 +5083,172 @@ export function deleteEventsByIds(rawEventIds: string[]): {
     deletedEventIds,
     deletedSponsorIds,
     deletedSpeakerIds,
+    deletedRecords,
     totalEvents: db.events.length,
     totalSponsors: db.sponsors.length,
     totalSpeakers: db.speakers.length,
+    totalDeletedEvents: (db.deletedEvents || []).length,
+  };
+}
+
+export function listDeletedEvents(): DeletedEventRecord[] {
+  const db = loadEventsIntelDb();
+  const items = Array.isArray(db.deletedEvents) ? db.deletedEvents : [];
+  return [...items].sort((a, b) =>
+    String(b.deletedAt || "").localeCompare(String(a.deletedAt || ""))
+  );
+}
+
+export function updateDeletedEventsBlacklist(
+  rawIds: string[],
+  blacklisted: boolean,
+  reason?: DeletedEventReason
+): { updatedCount: number; items: DeletedEventRecord[] } {
+  const db = loadEventsIntelDb();
+  if (!Array.isArray(db.deletedEvents)) db.deletedEvents = [];
+  const idSet = new Set(rawIds.map((id) => String(id || "").trim()).filter(Boolean));
+  let updatedCount = 0;
+  for (const item of db.deletedEvents) {
+    if (idSet.has(item.id)) {
+      item.blacklisted = blacklisted;
+      if (reason) item.reason = normalizeDeletedEventReason(reason);
+      updatedCount += 1;
+    }
+  }
+  if (updatedCount > 0) {
+    saveEventsIntelDb(db);
+  }
+  return { updatedCount, items: listDeletedEvents() };
+}
+
+export function addManualBlacklistEvent(input: {
+  name: string;
+  country: string;
+  category?: string;
+  website?: string;
+  reason?: string;
+  removeMatchingActive?: boolean;
+}): {
+  record: DeletedEventRecord;
+  removedEventIds: string[];
+  deletedSponsorIds: string[];
+  deletedSpeakerIds: string[];
+} {
+  const cleanName = String(input.name || "").trim();
+  if (!cleanName) throw new Error("Event name is required.");
+
+  const country: TargetCountry = TARGET_COUNTRIES.includes(
+    input.country as TargetCountry
+  )
+    ? (input.country as TargetCountry)
+    : "India";
+  const category: EventCategory = EVENT_CATEGORIES.includes(
+    input.category as EventCategory
+  )
+    ? (input.category as EventCategory)
+    : "Enterprise Technology";
+  const cleanUrl =
+    input.website && isValidPublicHttpUrl(input.website)
+      ? normalizeUrl(input.website)
+      : "";
+  const reason = normalizeDeletedEventReason(input.reason || "Manual Blacklist");
+
+  const db = loadEventsIntelDb();
+  if (!Array.isArray(db.deletedEvents)) db.deletedEvents = [];
+
+  const canonicalKey = `${slugKey(cleanName)}::${country.toLowerCase()}`;
+  const baseNameKey = buildEventBaseNameKey(cleanName);
+  const now = new Date().toISOString();
+
+  let record = db.deletedEvents.find((d) => d.canonicalKey === canonicalKey);
+  if (record) {
+    record.blacklisted = true;
+    record.reason = reason;
+    record.deletedAt = now;
+    if (cleanUrl) record.website = cleanUrl;
+  } else {
+    record = {
+      id: `del-${slugKey(country).slice(0, 3)}-${slugKey(cleanName).slice(0, 32)}-${Date.now().toString(36).slice(-4)}`,
+      name: cleanName.slice(0, 240),
+      canonicalKey: canonicalKey.slice(0, 200),
+      baseNameKey,
+      country,
+      category,
+      ...(cleanUrl ? { website: cleanUrl.slice(0, 500) } : {}),
+      reason,
+      blacklisted: true,
+      deletedAt: now,
+      source: "Manual Blacklist",
+    };
+    db.deletedEvents.unshift(record);
+  }
+
+  const removedEventIds: string[] = [];
+  const deletedSponsorIds: string[] = [];
+  const deletedSpeakerIds: string[] = [];
+
+  if (input.removeMatchingActive) {
+    const removedSet = new Set<string>();
+    db.events = db.events.filter((e) => {
+      if (
+        isEventBlacklisted(db, {
+          id: e.id,
+          name: e.name,
+          country: e.country,
+          website: e.website,
+        })
+      ) {
+        removedEventIds.push(e.id);
+        removedSet.add(e.id);
+        return false;
+      }
+      return true;
+    });
+    if (removedSet.size > 0) {
+      db.sponsors = db.sponsors.filter((s) => {
+        if (removedSet.has(s.eventId)) {
+          deletedSponsorIds.push(s.id);
+          return false;
+        }
+        return true;
+      });
+      db.speakers = (db.speakers || []).filter((s) => {
+        if (removedSet.has(s.eventId)) {
+          deletedSpeakerIds.push(s.id);
+          return false;
+        }
+        return true;
+      });
+    }
+  }
+
+  saveEventsIntelDb(db);
+  return { record, removedEventIds, deletedSponsorIds, deletedSpeakerIds };
+}
+
+export function removeDeletedEventsByIds(rawIds: string[]): {
+  removedCount: number;
+  removedIds: string[];
+  totalDeletedEvents: number;
+} {
+  const db = loadEventsIntelDb();
+  if (!Array.isArray(db.deletedEvents)) db.deletedEvents = [];
+  const idSet = new Set(rawIds.map((id) => String(id || "").trim()).filter(Boolean));
+  const removedIds: string[] = [];
+  db.deletedEvents = db.deletedEvents.filter((d) => {
+    if (idSet.has(d.id)) {
+      removedIds.push(d.id);
+      return false;
+    }
+    return true;
+  });
+  if (removedIds.length > 0) {
+    saveEventsIntelDb(db);
+  }
+  return {
+    removedCount: removedIds.length,
+    removedIds,
+    totalDeletedEvents: db.deletedEvents.length,
   };
 }
 

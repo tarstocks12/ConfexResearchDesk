@@ -19,6 +19,7 @@ import {
   Mic,
   Newspaper,
   Layers,
+  Ban,
   Cloud,
 } from "lucide-react";
 import {
@@ -51,12 +52,14 @@ import { EventsIntelDashboardView } from "./components/EventsIntelDashboardView"
 import { EventsSpeakersDashboardView } from "./components/EventsSpeakersDashboardView";
 import { NewsProspectsDashboardView } from "./components/NewsProspectsDashboardView";
 import { AllSolutionProvidersView } from "./components/AllSolutionProvidersView";
+import { DeletedEventsView } from "./components/DeletedEventsView";
 import { CloudVaultStatusBar } from "./components/CloudVaultStatusBar";
 import { auth, signInWithGoogle, signOutUser } from "./lib/firebase";
 import {
   backupLocalChangesToCloud,
   CloudSyncStatus,
   deleteCategoryRecordsFromCloud,
+  deleteDeletedEventsFromCloud,
   deleteEventFromCloud,
   deleteNewsProspectFromCloud,
   deleteSolutionProviderFromCloud,
@@ -64,6 +67,7 @@ import {
   deleteSponsorFromCloud,
   deleteSponsorsBatchFromCloud,
   hydrateAndSyncWithCloud,
+  notifyCloudDataChanged,
   resetCloudSyncCache,
   subscribeCloudDataChanges,
 } from "./lib/cloudSync";
@@ -113,6 +117,7 @@ export default function App() {
     speakersBackedUp: 0,
     newsProspectsBackedUp: 0,
     solutionProvidersBackedUp: 0,
+    deletedEventsBackedUp: 0,
     lastSyncedAt: null,
     lastRestoredSummary: null,
   });
@@ -258,6 +263,7 @@ export default function App() {
           ...nextStatus,
           lastRestoredSummary: prev.lastRestoredSummary,
         }));
+        notifyCloudDataChanged();
       } catch (err) {
         setCloudSyncError(
           err instanceof Error ? err.message : "Cloud delete sync failed."
@@ -387,6 +393,27 @@ export default function App() {
         const nextStatus = await deleteSolutionProviderFromCloud(
           firebaseUser,
           providerId
+        );
+        setCloudStatus((prev) => ({
+          ...nextStatus,
+          lastRestoredSummary: prev.lastRestoredSummary,
+        }));
+      } catch (err) {
+        setCloudSyncError(
+          err instanceof Error ? err.message : "Cloud delete sync failed."
+        );
+      }
+    },
+    [firebaseUser]
+  );
+
+  const handleCloudDeleteDeletedEvents = useCallback(
+    async (deletedEventIds: string[]) => {
+      if (!firebaseUser || deletedEventIds.length === 0) return;
+      try {
+        const nextStatus = await deleteDeletedEventsFromCloud(
+          firebaseUser,
+          deletedEventIds
         );
         setCloudStatus((prev) => ({
           ...nextStatus,
@@ -895,6 +922,11 @@ export default function App() {
           label: "All Solution Providers",
           icon: Layers,
         },
+        {
+          id: "deleted-events",
+          label: "Deleted Events",
+          icon: Ban,
+        },
         { id: "projects", label: "Projects Hub", icon: FolderKanban },
         {
           id: "control",
@@ -1179,6 +1211,14 @@ export default function App() {
               onDeleteSolutionProviderFromCloud={
                 handleCloudDeleteSolutionProvider
               }
+            />
+          )}
+
+          {activeNav === "deleted-events" && (
+            <DeletedEventsView
+              key={`deleted-events-${cloudHydrateVersion}`}
+              onDeleteFromCloud={handleCloudDeleteDeletedEvents}
+              onDeleteActiveEventFromCloud={handleCloudDeleteEvent}
             />
           )}
 

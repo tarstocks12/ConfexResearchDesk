@@ -22,10 +22,16 @@ import {
   Calendar,
   Newspaper,
   Globe,
+  Cpu,
+  ClipboardPaste,
+  Plus,
 } from "lucide-react";
 import {
   BudgetFitTier,
   EventFormat,
+  LlmProviderId,
+  LlmStatusResponse,
+  LlmTestResponse,
   OpsProject,
   ProviderSourceLabel,
   SolutionProviderItem,
@@ -140,6 +146,44 @@ function getSourceBadgeClass(src: ProviderSourceLabel): string {
   return "border-emerald-200 bg-emerald-50 text-emerald-800";
 }
 
+function shortenModelName(model: string | null | undefined): string {
+  if (!model) return "";
+  return model.includes("/") ? model.split("/").pop() || model : model;
+}
+
+function formatEngineLabel(
+  provider: LlmProviderId | null | undefined,
+  model?: string | null
+): string {
+  const shortModel = shortenModelName(model);
+  if (provider === "gemini") {
+    return shortModel ? `Gemini · ${shortModel}` : "Gemini";
+  }
+  if (provider === "nvidia-lightning") {
+    return shortModel
+      ? `NVIDIA Fallback 1 · ${shortModel}`
+      : "NVIDIA Fallback 1";
+  }
+  if (provider === "nvidia-ultra") {
+    return shortModel
+      ? `NVIDIA Fallback 2 · ${shortModel}`
+      : "NVIDIA Fallback 2";
+  }
+  return "No AI Key Active";
+}
+
+function getEngineBadgeClass(
+  provider: LlmProviderId | null | undefined
+): string {
+  if (provider === "gemini") {
+    return "border-indigo-200 bg-indigo-50 text-indigo-900";
+  }
+  if (provider === "nvidia-lightning" || provider === "nvidia-ultra") {
+    return "border-emerald-200 bg-emerald-50 text-emerald-900";
+  }
+  return "border-amber-200 bg-amber-50 text-amber-900";
+}
+
 export const AllSolutionProvidersView: React.FC<
   AllSolutionProvidersViewProps
 > = ({
@@ -196,7 +240,48 @@ export const AllSolutionProvidersView: React.FC<
   const [scanIndividualMarket, setScanIndividualMarket] =
     useState<string>("Singapore");
   const [scanTargetPerPair, setScanTargetPerPair] = useState<6 | 8 | 12>(8);
+  const [preferNvidia, setPreferNvidia] = useState(false);
   const [startingScan, setStartingScan] = useState(false);
+  const [testingLlm, setTestingLlm] = useState(false);
+  const [llmStatus, setLlmStatus] = useState<LlmStatusResponse | null>(null);
+  const [discoverModalTab, setDiscoverModalTab] = useState<"scan" | "paste">(
+    "scan"
+  );
+  const [pasteContent, setPasteContent] = useState("");
+  const [pasteEventUrl, setPasteEventUrl] = useState("");
+  const [pasteCategory, setPasteCategory] = useState<string>(
+    "Enterprise Technology"
+  );
+  const [pasteMarket, setPasteMarket] = useState<string>("India");
+  const [pasteBudgetTier, setPasteBudgetTier] = useState<BudgetFitTier>(
+    "Mid-Market Qualified"
+  );
+  const [pastePreview, setPastePreview] = useState<{
+    items: Array<{
+      companyName: string;
+      companyWebsite: string;
+      websiteSource?:
+        | "pasted"
+        | "event-page"
+        | "workspace-db"
+        | "ai-verified"
+        | "unresolved";
+      category?: string;
+      qualificationReason?: string;
+    }>;
+    resolvedCount?: number;
+    unresolvedCompanies?: string[];
+    skippedCount: number;
+    eventMeta?: {
+      url: string;
+      title: string;
+      datesHint: string;
+      countryHint: string | null;
+      linksFound: number;
+    } | null;
+  } | null>(null);
+  const [pasteError, setPasteError] = useState<string | null>(null);
+  const [pasteBusy, setPasteBusy] = useState(false);
 
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const wasRunningRef = useRef(false);
@@ -216,6 +301,66 @@ export const AllSolutionProvidersView: React.FC<
       setLoadingOverview(false);
     }
   }, [includeExtendedMarkets, techOnly]);
+
+  const fetchLlmStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/solution-providers/llm-status");
+      if (!res.ok) return;
+      const json = (await res.json()) as LlmStatusResponse;
+      setLlmStatus(json);
+    } catch {
+      // ignore transient status poll failures
+    }
+  }, []);
+
+  const handleTestResetLlm = async () => {
+    setTestingLlm(true);
+    setStatusNotice(null);
+    try {
+      const data = await postJson<LlmTestResponse>(
+        "/api/solution-providers/llm-test",
+        {}
+      );
+      if (data.status) {
+        setLlmStatus(data.status);
+      } else {
+        await fetchLlmStatus();
+      }
+      const anyOk = data.results.some((r) => r.ok);
+      const probeSummary =
+        typeof data.modelsEndpointOk === "boolean"
+          ? data.modelsEndpointOk
+            ? `NVIDIA /v1/models OK (${data.modelsCount ?? 0} models, ${data.modelsLatencyMs ?? 0}ms)`
+            : `NVIDIA /v1/models failed (${data.modelsError || "error"}, ${data.modelsLatencyMs ?? 0}ms)`
+          : "";
+      const summary = data.results
+        .map((r) => {
+          if (!r.configured) return `${r.provider}: not configured`;
+          const ttftNote =
+            typeof r.ttftMs === "number" ? `, TTFT ${r.ttftMs}ms` : "";
+          if (r.ok) {
+            return `${r.provider}: OK (${r.modelTested}, ${r.latencyMs}ms${ttftNote})`;
+          }
+          const fmtNote = r.keyFormatOk ? "" : " [invalid key format]";
+          return `${r.provider}${fmtNote} (${r.modelTested || "—"}): ${r.error || `HTTP ${r.httpStatus ?? "error"}`}`;
+        })
+        .join(" | ");
+      setStatusNotice({
+        type: anyOk ? "success" : "error",
+        text: `AI Diagnostics: ${probeSummary ? `${probeSummary} || ` : ""}${summary}`,
+      });
+    } catch (err) {
+      setStatusNotice({
+        type: "error",
+        text:
+          err instanceof Error
+            ? err.message
+            : "Could not run AI diagnostic test.",
+      });
+    } finally {
+      setTestingLlm(false);
+    }
+  };
 
   const fetchProviders = useCallback(async () => {
     setLoadingList(true);
@@ -259,6 +404,10 @@ export const AllSolutionProvidersView: React.FC<
   }, [fetchOverview]);
 
   useEffect(() => {
+    void fetchLlmStatus();
+  }, [fetchLlmStatus]);
+
+  useEffect(() => {
     void fetchProviders();
   }, [fetchProviders]);
 
@@ -286,6 +435,7 @@ export const AllSolutionProvidersView: React.FC<
         pollRef.current = setInterval(() => {
           void fetchOverview();
           void fetchProviders();
+          void fetchLlmStatus();
         }, 2500);
       }
     } else {
@@ -298,6 +448,7 @@ export const AllSolutionProvidersView: React.FC<
         lastBackedUpTotalRef.current = 0;
         notifyCloudDataChanged();
         void fetchProviders();
+        void fetchLlmStatus();
         if (overview?.job.lastError) {
           setStatusNotice({
             type: "error",
@@ -325,6 +476,7 @@ export const AllSolutionProvidersView: React.FC<
     overview?.job.currentStep,
     fetchOverview,
     fetchProviders,
+    fetchLlmStatus,
   ]);
 
   const handleRefreshMerge = async () => {
@@ -373,6 +525,7 @@ export const AllSolutionProvidersView: React.FC<
         categories: scanCategories,
         markets: targetMarkets,
         targetPerPair: scanTargetPerPair,
+        preferNvidia,
       });
       setScanModalOpen(false);
       if (res.alreadyRunning) {
@@ -381,7 +534,7 @@ export const AllSolutionProvidersView: React.FC<
           text: "A live solution provider discovery scan is already running.",
         });
       }
-      await fetchOverview();
+      await Promise.all([fetchOverview(), fetchLlmStatus()]);
     } catch (err) {
       setStatusNotice({
         type: "error",
@@ -401,6 +554,94 @@ export const AllSolutionProvidersView: React.FC<
       await fetchOverview();
     } catch {
       // ignore cancel failure
+    }
+  };
+
+  const handlePasteExtract = async (dryRun: boolean) => {
+    if (!pasteContent.trim() && !pasteEventUrl.trim()) {
+      setPasteError(
+        "Paste company names, text, or HTML (or provide an event website URL)."
+      );
+      return;
+    }
+    setPasteBusy(true);
+    setPasteError(null);
+    try {
+      const res = await postJson<{
+        dryRun: boolean;
+        extracted: Array<{
+          companyName: string;
+          companyWebsite: string;
+          websiteSource?:
+            | "pasted"
+            | "event-page"
+            | "workspace-db"
+            | "ai-verified"
+            | "unresolved";
+          category?: string;
+          qualificationReason?: string;
+        }>;
+        extractedCount: number;
+        resolvedCount?: number;
+        unresolvedCompanies?: string[];
+        skippedCount: number;
+        eventMeta?: {
+          url: string;
+          title: string;
+          datesHint: string;
+          countryHint: string | null;
+          linksFound: number;
+        } | null;
+        added?: number;
+        enriched?: number;
+        duplicatesSkipped?: number;
+        totalProviders?: number;
+      }>("/api/solution-providers/extract-from-pasted-content", {
+        rawContent: pasteContent,
+        eventUrl: pasteEventUrl.trim(),
+        category: pasteCategory,
+        market: pasteMarket,
+        budgetFitTier: pasteBudgetTier,
+        dryRun,
+      });
+
+      if (dryRun) {
+        setPastePreview({
+          items: res.extracted || [],
+          resolvedCount: res.resolvedCount ?? 0,
+          unresolvedCompanies: res.unresolvedCompanies || [],
+          skippedCount: res.skippedCount || 0,
+          eventMeta: res.eventMeta || null,
+        });
+      } else {
+        notifyCloudDataChanged();
+        await Promise.all([fetchOverview(), fetchProviders()]);
+        const unresolvedList = res.unresolvedCompanies || [];
+        const eventSuffix = res.eventMeta?.title
+          ? ` from "${res.eventMeta.title}"`
+          : "";
+        const unresolvedNote =
+          unresolvedList.length > 0
+            ? ` Could not verify website for ${unresolvedList.length}: ${unresolvedList.join(", ")}.`
+            : "";
+        setStatusNotice({
+          type: "success",
+          text: `Imported${eventSuffix}: ${res.added ?? 0} added, ${res.enriched ?? 0} enriched with Events & Sponsors + Web Discovery, ${res.duplicatesSkipped ?? 0} skipped (${res.resolvedCount ?? res.extractedCount} websites verified of ${res.extractedCount} extracted).${unresolvedNote}`,
+        });
+        setPasteContent("");
+        setPasteEventUrl("");
+        setPastePreview(null);
+        setScanModalOpen(false);
+        setDiscoverModalTab("scan");
+      }
+    } catch (err) {
+      setPasteError(
+        err instanceof Error
+          ? err.message
+          : "Could not extract solution providers from pasted content."
+      );
+    } finally {
+      setPasteBusy(false);
     }
   };
 
@@ -550,6 +791,53 @@ export const AllSolutionProvidersView: React.FC<
               : ""}
             .
           </p>
+          {llmStatus && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-[12px] font-semibold ${getEngineBadgeClass(
+                  llmStatus.activeProvider
+                )}`}
+              >
+                <Cpu className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  AI Engine:{" "}
+                  {llmStatus.activeProvider
+                    ? formatEngineLabel(
+                        llmStatus.activeProvider,
+                        llmStatus.activeModel
+                      )
+                    : llmStatus.geminiConfigured ||
+                        llmStatus.nvidiaConfigured ||
+                        llmStatus.nvidiaUltraConfigured
+                      ? "All Providers Cooling Down / Unavailable"
+                      : "No AI Key Active"}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleTestResetLlm()}
+                disabled={testingLlm}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-0.5 text-[12px] font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+              >
+                {testingLlm ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                {testingLlm ? "Testing AI..." : "Test / Reset AI"}
+              </button>
+              {llmStatus.providers?.gemini?.cooldownRemainingSec > 0 && (
+                <span className="inline-flex items-center rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11.5px] font-medium text-amber-900">
+                  Gemini cooldown ({llmStatus.providers.gemini.cooldownRemainingSec}s)
+                </span>
+              )}
+              {!llmStatus.activeProvider && llmStatus.stats?.lastError && (
+                <span className="text-[11.5px] font-medium text-rose-700 break-words">
+                  {llmStatus.stats.lastError}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
@@ -656,12 +944,36 @@ export const AllSolutionProvidersView: React.FC<
             />
           </div>
           <div className="flex flex-wrap items-center gap-4 text-[13px] text-indigo-900">
-            <span>
-              Pairs:{" "}
-              <strong className="font-mono">
-                {job.pairsChecked}/{job.totalPairs}
-              </strong>
-            </span>
+            {typeof job.totalFeeds === "number" && job.totalFeeds > 0 && (
+              <span>
+                Feeds:{" "}
+                <strong className="font-mono">
+                  {job.feedsChecked ?? 0}/{job.totalFeeds}
+                </strong>
+              </span>
+            )}
+            {typeof job.headlinesFetched === "number" &&
+              job.headlinesFetched > 0 && (
+                <span>
+                  Headlines:{" "}
+                  <strong className="font-mono">{job.headlinesFetched}</strong>
+                </span>
+              )}
+            {typeof job.totalBatches === "number" && job.totalBatches > 0 ? (
+              <span>
+                Batches:{" "}
+                <strong className="font-mono">
+                  {job.batchesDone ?? 0}/{job.totalBatches}
+                </strong>
+              </span>
+            ) : (
+              <span>
+                Pairs:{" "}
+                <strong className="font-mono">
+                  {job.pairsChecked}/{job.totalPairs}
+                </strong>
+              </span>
+            )}
             <span>
               Added:{" "}
               <strong className="font-mono">{job.providersAdded}</strong>
@@ -678,6 +990,30 @@ export const AllSolutionProvidersView: React.FC<
               Unqualified Filtered:{" "}
               <strong className="font-mono">{job.disqualifiedCount}</strong>
             </span>
+            {(job.failoversCount ?? 0) > 0 && (
+              <span>
+                Failovers:{" "}
+                <strong className="font-mono">{job.failoversCount}</strong>
+              </span>
+            )}
+            {(job.retriesCount ?? 0) > 0 && (
+              <span>
+                Retries:{" "}
+                <strong className="font-mono">{job.retriesCount}</strong>
+              </span>
+            )}
+            {(job.skippedBatches ?? 0) > 0 && (
+              <span>
+                Skipped Batches:{" "}
+                <strong className="font-mono">{job.skippedBatches}</strong>
+              </span>
+            )}
+            {job.lastProvider && (
+              <span className="inline-flex items-center gap-1 rounded border border-indigo-200 bg-white/80 px-2 py-0.5 text-[12px] font-semibold text-indigo-950">
+                <Cpu className="h-3 w-3 shrink-0" />
+                {formatEngineLabel(job.lastProvider, job.lastModel)}
+              </span>
+            )}
           </div>
         </div>
       )}
@@ -1457,19 +1793,16 @@ export const AllSolutionProvidersView: React.FC<
       {/* Discover Solution Providers Modal */}
       {scanModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <form
-            onSubmit={handleStartScan}
-            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl space-y-5"
-          >
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl space-y-5">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="text-lg font-bold text-slate-950 font-display">
                   Discover Qualified B2B Solution Providers
                 </h2>
                 <p className="mt-0.5 text-[13.5px] text-slate-600">
-                  Uses live Google Search grounding and live HTTP website
-                  verification. Automatically filters out media, giants, B2C
-                  apps, and low-budget organizations.
+                  {discoverModalTab === "scan"
+                    ? "Scans live Google News RSS, press-wire feeds, and existing workspace records with automatic Gemini → NVIDIA fallback extraction and live HTTP website verification. Automatically filters out media, giants, B2C apps, and low-budget organizations."
+                    : "Paste plain text or HTML lists of technology solution providers. Partner, sponsor, and exhibitor titles are automatically stripped — only company names and websites are saved under Events & Sponsors + Web Discovery."}
                 </p>
               </div>
               <button
@@ -1480,6 +1813,42 @@ export const AllSolutionProvidersView: React.FC<
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setDiscoverModalTab("scan");
+                  setPasteError(null);
+                }}
+                className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[13.5px] font-semibold transition-colors cursor-pointer ${
+                  discoverModalTab === "scan"
+                    ? "bg-white text-slate-950 shadow-sm border border-slate-200"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Radar className="h-4 w-4" />
+                Live Discovery Scan
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDiscoverModalTab("paste");
+                  setPasteError(null);
+                }}
+                className={`inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-[13.5px] font-semibold transition-colors cursor-pointer ${
+                  discoverModalTab === "paste"
+                    ? "bg-white text-slate-950 shadow-sm border border-slate-200"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <ClipboardPaste className="h-4 w-4" />
+                Paste Text / HTML
+              </button>
+            </div>
+
+            {discoverModalTab === "scan" ? (
+              <form onSubmit={handleStartScan} className="space-y-5">
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -1631,6 +2000,29 @@ export const AllSolutionProvidersView: React.FC<
               </div>
             </div>
 
+            <label className="flex items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[13px] text-slate-800 cursor-pointer select-none hover:bg-slate-100">
+              <input
+                type="checkbox"
+                checked={preferNvidia}
+                onChange={(e) => setPreferNvidia(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-700 focus:ring-indigo-700 cursor-pointer"
+              />
+              <span className="leading-snug">
+                <strong className="block font-semibold text-slate-900">
+                  Prefer NVIDIA Fallback Engine
+                </strong>
+                <span className="text-[12px] text-slate-600">
+                  Start directly on NVIDIA Fast Extraction (Fallback 1) and
+                  skip Gemini while quota is exhausted.
+                  {llmStatus &&
+                  !llmStatus.nvidiaConfigured &&
+                  !llmStatus.nvidiaUltraConfigured
+                    ? " (Add NVIDIA_API_KEY / NVIDIA_ULTRA_API_KEY in Secrets to activate.)"
+                    : ""}
+                </span>
+              </span>
+            </label>
+
             <div className="flex items-center justify-end gap-2.5 pt-2">
               <button
                 type="button"
@@ -1660,6 +2052,265 @@ export const AllSolutionProvidersView: React.FC<
               </button>
             </div>
           </form>
+            ) : (
+              <div className="space-y-4">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[12px] font-bold uppercase tracking-wider text-slate-600">
+                      Event Website URL (Optional)
+                    </label>
+                    <span className="text-[11.5px] text-slate-500">
+                      Pulls partner links, event title &amp; dates automatically
+                    </span>
+                  </div>
+                  <input
+                    type="url"
+                    value={pasteEventUrl}
+                    onChange={(e) => {
+                      setPasteEventUrl(e.target.value);
+                      setPastePreview(null);
+                      setPasteError(null);
+                    }}
+                    placeholder="https://event-website.com/sponsors (optional — auto-extracts partner links & event info)"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13.5px] text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[12px] font-bold uppercase tracking-wider text-slate-600">
+                      Category Bucket
+                    </label>
+                    <select
+                      value={pasteCategory}
+                      onChange={(e) => setPasteCategory(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13.5px] text-slate-900 focus:border-slate-900 focus:outline-none"
+                    >
+                      {categories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {cat}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[12px] font-bold uppercase tracking-wider text-slate-600">
+                      Market
+                    </label>
+                    <select
+                      value={pasteMarket}
+                      onChange={(e) => setPasteMarket(e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13.5px] text-slate-900 focus:border-slate-900 focus:outline-none"
+                    >
+                      {ALL_MARKETS.map((country) => (
+                        <option key={country} value={country}>
+                          {country}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[12px] font-bold uppercase tracking-wider text-slate-600">
+                      Budget Fit Tier
+                    </label>
+                    <select
+                      value={pasteBudgetTier}
+                      onChange={(e) =>
+                        setPasteBudgetTier(e.target.value as BudgetFitTier)
+                      }
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-[13.5px] text-slate-900 focus:border-slate-900 focus:outline-none"
+                    >
+                      <option value="Enterprise / High Budget">
+                        Enterprise / High Budget
+                      </option>
+                      <option value="Growth / Funded">Growth / Funded</option>
+                      <option value="Mid-Market Qualified">
+                        Mid-Market Qualified
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[12px] font-bold uppercase tracking-wider text-slate-600">
+                      Paste Text or Raw HTML
+                    </label>
+                    <span className="text-[12px] text-slate-500">
+                      Source saved as:{" "}
+                      <strong className="text-slate-700">
+                        Events &amp; Sponsors + Web Discovery
+                      </strong>
+                    </span>
+                  </div>
+                  <textarea
+                    value={pasteContent}
+                    onChange={(e) => {
+                      setPasteContent(e.target.value);
+                      setPastePreview(null);
+                      setPasteError(null);
+                    }}
+                    rows={8}
+                    placeholder={`Paste plain company names (with or without websites) or raw HTML — partner/sponsor/exhibitor headings are stripped automatically.\n\nExample (no websites needed):\nOur Partners\nCO-PRESENTING PARTNER\nFreshworks\nPLATINUM PARTNER\nDevRev\nGOLD PARTNERS\nMendix\nRubrik\n\nExample (with websites or HTML):\nCrowdStrike - https://crowdstrike.com\n<a href="https://acronis.com"><img alt="Acronis" src="..."></a>`}
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50/60 px-3.5 py-2.5 font-mono text-[13px] text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:bg-white focus:outline-none"
+                  />
+                </div>
+
+                {pasteError && (
+                  <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[13px] font-medium text-rose-900">
+                    {pasteError}
+                  </div>
+                )}
+
+                {pastePreview && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-3.5 py-2 text-[12.5px]">
+                      <span className="font-semibold text-slate-900">
+                        Preview: {pastePreview.resolvedCount ?? pastePreview.items.filter((i) => i.companyWebsite).length}{" "}
+                        of {pastePreview.items.length} websites verified
+                      </span>
+                      {pastePreview.skippedCount > 0 && (
+                        <span className="text-slate-500">
+                          {pastePreview.skippedCount} partner/title{" "}
+                          {pastePreview.skippedCount === 1 ? "line" : "lines"}{" "}
+                          stripped
+                        </span>
+                      )}
+                    </div>
+                    {pastePreview.eventMeta?.title && (
+                      <div className="border-b border-slate-200 bg-indigo-50/70 px-3.5 py-1.5 text-[12px] text-indigo-900">
+                        Event info pulled:{" "}
+                        <strong className="font-semibold">
+                          {pastePreview.eventMeta.title}
+                        </strong>
+                        {pastePreview.eventMeta.datesHint
+                          ? ` · ${pastePreview.eventMeta.datesHint}`
+                          : ""}
+                        {pastePreview.eventMeta.countryHint
+                          ? ` · ${pastePreview.eventMeta.countryHint}`
+                          : ""}
+                        {` · ${pastePreview.eventMeta.linksFound} partner links scanned`}
+                      </div>
+                    )}
+                    {pastePreview.unresolvedCompanies &&
+                      pastePreview.unresolvedCompanies.length > 0 && (
+                        <div className="border-b border-amber-200 bg-amber-50 px-3.5 py-1.5 text-[12px] text-amber-900">
+                          Website not found for{" "}
+                          {pastePreview.unresolvedCompanies.length}:{" "}
+                          {pastePreview.unresolvedCompanies.join(", ")} (skipped
+                          unless URL is added).
+                        </div>
+                      )}
+                    <div className="max-h-52 overflow-y-auto divide-y divide-slate-200/70 bg-white">
+                      {pastePreview.items.map((item, idx) => {
+                        const sourceLabel =
+                          item.websiteSource === "pasted"
+                            ? "Pasted"
+                            : item.websiteSource === "event-page"
+                              ? "Event page"
+                              : item.websiteSource === "workspace-db"
+                                ? "Workspace DB"
+                                : item.websiteSource === "ai-verified"
+                                  ? "AI verified"
+                                  : "Website not found";
+                        const sourceTone =
+                          item.websiteSource === "unresolved" ||
+                          !item.companyWebsite
+                            ? "bg-amber-50 text-amber-800 border-amber-200"
+                            : item.websiteSource === "event-page"
+                              ? "bg-indigo-50 text-indigo-800 border-indigo-200"
+                              : "bg-emerald-50 text-emerald-800 border-emerald-200";
+                        return (
+                          <div
+                            key={`${item.companyName}-${item.companyWebsite || idx}`}
+                            className="flex items-center justify-between gap-3 px-3.5 py-2 text-[13px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-slate-900 truncate">
+                                  {item.companyName}
+                                </span>
+                                {item.category && (
+                                  <span className="hidden sm:inline text-[11px] text-slate-500 truncate">
+                                    {item.category}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0 max-w-[58%]">
+                              {item.companyWebsite ? (
+                                <span className="font-mono text-[12px] text-indigo-700 truncate">
+                                  {item.companyWebsite}
+                                </span>
+                              ) : (
+                                <span className="text-[12px] text-slate-400 italic">
+                                  No URL
+                                </span>
+                              )}
+                              <span
+                                className={`inline-flex items-center rounded border px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${sourceTone}`}
+                              >
+                                {sourceLabel}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setScanModalOpen(false)}
+                    className="rounded-lg border border-slate-300 px-4 py-2 text-[14px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      pasteBusy ||
+                      (!pasteContent.trim() && !pasteEventUrl.trim())
+                    }
+                    onClick={() => void handlePasteExtract(true)}
+                    className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-[14px] font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
+                  >
+                    {pasteBusy ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <Search className="h-4 w-4" />
+                    )}
+                    Preview &amp; Find Websites
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      pasteBusy ||
+                      (!pasteContent.trim() && !pasteEventUrl.trim())
+                    }
+                    onClick={() => void handlePasteExtract(false)}
+                    className="inline-flex items-center gap-2 rounded-lg bg-slate-950 px-5 py-2 text-[14px] font-semibold text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    {pasteBusy ? (
+                      <>
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Finding &amp; Adding...
+                      </>
+                    ) : (
+                      <>
+                        <Plus className="h-4 w-4" />
+                        Add Solution Providers
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </div>

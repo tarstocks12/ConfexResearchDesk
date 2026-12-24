@@ -779,6 +779,122 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DeletedEvent": {
+      "title": "Deleted Event",
+      "description": "Deleted or blacklisted event record preventing future scans, merges, or cloud restores from re-adding fake, outdated, or irrelevant events.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who owns this deleted/blacklisted event record.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "deletedEventId": {
+          "type": "string",
+          "description": "Stable identifier matching the Firestore document ID.",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "description": "Event name that was deleted or blacklisted.",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "canonicalKey": {
+          "type": "string",
+          "description": "Normalized event slug and country deduplication key.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "baseNameKey": {
+          "type": "string",
+          "description": "Year-stripped event name key for cross-edition blocking.",
+          "maxLength": 200
+        },
+        "country": {
+          "type": "string",
+          "description": "Target market country of the event.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "category": {
+          "type": "string",
+          "description": "Category bucket of the event.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "format": {
+          "type": "string",
+          "description": "Optional event format label.",
+          "maxLength": 40
+        },
+        "dates": {
+          "type": "string",
+          "description": "Optional date string recorded when the event was deleted.",
+          "maxLength": 160
+        },
+        "organizer": {
+          "type": "string",
+          "description": "Optional organizer name.",
+          "maxLength": 200
+        },
+        "website": {
+          "type": "string",
+          "description": "Optional official event URL.",
+          "maxLength": 500
+        },
+        "reason": {
+          "type": "string",
+          "description": "Reason the event was deleted or blacklisted.",
+          "enum": ["Irrelevant", "Fake / Outdated", "Duplicate", "Manual Blacklist", "Deleted"]
+        },
+        "blacklisted": {
+          "type": "boolean",
+          "description": "Whether this event is actively blocked from future scans and restores."
+        },
+        "deletedAt": {
+          "type": "string",
+          "description": "ISO timestamp when the event was deleted or added to the blacklist.",
+          "maxLength": 64
+        },
+        "source": {
+          "type": "string",
+          "description": "Source label where the event originated.",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on latest mutation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "deletedEventId",
+        "name",
+        "canonicalKey",
+        "baseNameKey",
+        "country",
+        "category",
+        "format",
+        "dates",
+        "organizer",
+        "website",
+        "reason",
+        "blacklisted",
+        "deletedAt",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -805,6 +921,10 @@
     "/users/{userId}/solutionProviders/{providerId}": {
       "schema": { "$ref": "#/entities/SolutionProvider" },
       "description": "User-persisted unified, deduplicated B2B enterprise technology solution providers consolidated across Events, News & PR, and Web Discovery."
+    },
+    "/users/{userId}/deletedEvents/{deletedEventId}": {
+      "schema": { "$ref": "#/entities/DeletedEvent" },
+      "description": "User-persisted deleted and blacklisted events ('Do Not Add' database) preventing fake, outdated, or irrelevant events from returning in future scans."
     }
   }
 }

@@ -180,12 +180,30 @@ export interface CloudSolutionProviderRecord {
   lastVerifiedAt: string;
 }
 
+export interface CloudDeletedEventRecord {
+  id: string;
+  name: string;
+  canonicalKey: string;
+  baseNameKey?: string;
+  country: string;
+  category: string;
+  format?: string;
+  dates?: string;
+  organizer?: string;
+  website?: string;
+  reason: string;
+  blacklisted: boolean;
+  deletedAt: string;
+  source?: string;
+}
+
 export interface CloudSyncStatus {
   eventsBackedUp: number;
   sponsorsBackedUp: number;
   speakersBackedUp: number;
   newsProspectsBackedUp: number;
   solutionProvidersBackedUp: number;
+  deletedEventsBackedUp?: number;
   lastSyncedAt: string | null;
   lastRestoredSummary: string | null;
 }
@@ -199,6 +217,7 @@ interface CloudIndexCache {
   speakerHashes: Map<string, string>;
   newsProspectHashes: Map<string, string>;
   solutionProviderHashes: Map<string, string>;
+  deletedEventHashes: Map<string, string>;
 }
 
 let cloudCache: CloudIndexCache | null = null;
@@ -213,6 +232,7 @@ function ensureCache(uid: string): CloudIndexCache {
       speakerHashes: new Map(),
       newsProspectHashes: new Map(),
       solutionProviderHashes: new Map(),
+      deletedEventHashes: new Map(),
     };
   }
   return cloudCache;
@@ -473,6 +493,43 @@ function buildSolutionProviderPayload(
       firstSeenAt: boundStr(sp.firstSeenAt, 64, ""),
       lastUpdatedAt: boundStr(sp.lastUpdatedAt, 64, ""),
       lastVerifiedAt: boundStr(sp.lastVerifiedAt, 64, ""),
+    },
+  };
+}
+
+const VALID_DELETED_EVENT_REASONS = new Set([
+  "Irrelevant",
+  "Fake / Outdated",
+  "Duplicate",
+  "Manual Blacklist",
+  "Deleted",
+]);
+
+function normalizeDeletedReason(raw: unknown): string {
+  const val = String(raw || "").trim();
+  return VALID_DELETED_EVENT_REASONS.has(val) ? val : "Deleted";
+}
+
+function buildDeletedEventPayload(uid: string, del: CloudDeletedEventRecord) {
+  const deletedEventId = sanitizeFirestoreId(del.id, "del");
+  return {
+    docId: deletedEventId,
+    fields: {
+      ownerId: uid,
+      deletedEventId,
+      name: boundStr(del.name, 240, "Deleted Event"),
+      canonicalKey: boundStr(del.canonicalKey, 200, deletedEventId),
+      baseNameKey: boundStr(del.baseNameKey, 200, ""),
+      country: boundStr(del.country, 60, "India"),
+      category: boundStr(del.category, 80, "Enterprise Technology"),
+      format: boundStr(del.format, 40, ""),
+      dates: boundStr(del.dates, 160, ""),
+      organizer: boundStr(del.organizer, 200, ""),
+      website: boundStr(del.website, 500, ""),
+      reason: normalizeDeletedReason(del.reason),
+      blacklisted: Boolean(del.blacklisted),
+      deletedAt: boundStr(del.deletedAt, 64, new Date().toISOString()),
+      source: boundStr(del.source, 160, ""),
     },
   };
 }
@@ -1007,13 +1064,49 @@ export async function hydrateAndSyncWithCloud(
     handleFirestoreError(error, OperationType.LIST, solutionProvidersPath);
   }
 
+  // 3d. Read persisted Deleted / Blacklisted Events ("Do Not Add" list)
+  const deletedEventsPath = `users/${uid}/deletedEvents`;
+  const cloudDeletedEvents: CloudDeletedEventRecord[] = [];
+  try {
+    const delQuery = query(
+      collection(db, "users", uid, "deletedEvents"),
+      where("ownerId", "==", uid)
+    );
+    const snap = await getDocs(delQuery);
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      const rec: CloudDeletedEventRecord = {
+        id: String(d.deletedEventId || docSnap.id),
+        name: String(d.name || ""),
+        canonicalKey: String(d.canonicalKey || docSnap.id),
+        baseNameKey: String(d.baseNameKey || ""),
+        country: String(d.country || "India"),
+        category: String(d.category || "Enterprise Technology"),
+        format: String(d.format || ""),
+        dates: String(d.dates || ""),
+        organizer: String(d.organizer || ""),
+        website: String(d.website || ""),
+        reason: normalizeDeletedReason(d.reason),
+        blacklisted: Boolean(d.blacklisted),
+        deletedAt: String(d.deletedAt || ""),
+        source: String(d.source || ""),
+      };
+      cloudDeletedEvents.push(rec);
+      const { docId, fields } = buildDeletedEventPayload(uid, rec);
+      cache.deletedEventHashes.set(docId, hashObject(fields));
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, deletedEventsPath);
+  }
+
   // 4. Additively restore all cloud records into the running Express server
   let restoredCount = 0;
   let lastRestoredSummaryParts: string[] = [];
   if (
     cloudEvents.length > 0 ||
     cloudSponsors.length > 0 ||
-    cloudSpeakers.length > 0
+    cloudSpeakers.length > 0 ||
+    cloudDeletedEvents.length > 0
   ) {
     const hydrateRes = await fetch("/api/events-intel/sync-hydrate", {
       method: "POST",
@@ -1022,6 +1115,7 @@ export async function hydrateAndSyncWithCloud(
         events: cloudEvents,
         sponsors: cloudSponsors,
         speakers: cloudSpeakers,
+        deletedEvents: cloudDeletedEvents,
       }),
     });
     if (hydrateRes.ok) {
@@ -1137,6 +1231,7 @@ export async function backupLocalChangesToCloud(
     events: CloudEventRecord[];
     sponsors: CloudSponsorRecord[];
     speakers: CloudSpeakerRecord[];
+    deletedEvents?: CloudDeletedEventRecord[];
   };
 
   // Phase A: Commit all new or changed Events FIRST so hasParentEvent() passes for Sponsors & Speakers
@@ -1441,6 +1536,64 @@ export async function backupLocalChangesToCloud(
     }
   }
 
+  // Phase F: Commit all new or changed Deleted / Blacklisted Events
+  const deletedWrites: Array<{
+    docId: string;
+    isUpdate: boolean;
+    fields: ReturnType<typeof buildDeletedEventPayload>["fields"];
+    hash: string;
+  }> = [];
+
+  for (const del of exported.deletedEvents || []) {
+    const { docId, fields } = buildDeletedEventPayload(uid, del);
+    const hash = hashObject(fields);
+    const existingHash = cache.deletedEventHashes.get(docId);
+    if (existingHash === hash) continue;
+    deletedWrites.push({
+      docId,
+      isUpdate: existingHash !== undefined,
+      fields,
+      hash,
+    });
+  }
+
+  for (let i = 0; i < deletedWrites.length; i += CHUNK_SIZE) {
+    const slice = deletedWrites.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const item of slice) {
+      const ref = doc(db, "users", uid, "deletedEvents", item.docId);
+      if (item.isUpdate) {
+        const {
+          ownerId: _o,
+          deletedEventId: _d,
+          ...mutableFields
+        } = item.fields;
+        batch.update(ref, {
+          ...mutableFields,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(ref, {
+          ...item.fields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+    try {
+      await batch.commit();
+      for (const item of slice) {
+        cache.deletedEventHashes.set(item.docId, item.hash);
+      }
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.WRITE,
+        `users/${uid}/deletedEvents`
+      );
+    }
+  }
+
   const totalWrites =
     eventWrites.length + sponsorWrites.length + speakerWrites.length;
 
@@ -1458,6 +1611,7 @@ export async function backupLocalChangesToCloud(
     speakersBackedUp: cache.speakerHashes.size,
     newsProspectsBackedUp: cache.newsProspectHashes.size,
     solutionProvidersBackedUp: cache.solutionProviderHashes.size,
+    deletedEventsBackedUp: cache.deletedEventHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
@@ -1760,6 +1914,50 @@ export async function deleteSolutionProviderFromCloud(
     speakersBackedUp: cache.speakerHashes.size,
     newsProspectsBackedUp: cache.newsProspectHashes.size,
     solutionProvidersBackedUp: cache.solutionProviderHashes.size,
+    deletedEventsBackedUp: cache.deletedEventHashes.size,
+    lastSyncedAt: new Date().toISOString(),
+    lastRestoredSummary: null,
+  };
+}
+
+/**
+ * Permanently removes deleted/blacklisted event entry IDs from Cloud Firestore Vault.
+ */
+export async function deleteDeletedEventsFromCloud(
+  user: User,
+  deletedEventIds: string[]
+): Promise<CloudSyncStatus> {
+  const uid = user.uid;
+  const cache = ensureCache(uid);
+  const CHUNK_SIZE = 320;
+  for (let i = 0; i < deletedEventIds.length; i += CHUNK_SIZE) {
+    const slice = deletedEventIds.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const rawId of slice) {
+      const docId = sanitizeFirestoreId(rawId, "del");
+      batch.delete(doc(db, "users", uid, "deletedEvents", docId));
+    }
+    try {
+      await batch.commit();
+      for (const rawId of slice) {
+        cache.deletedEventHashes.delete(sanitizeFirestoreId(rawId, "del"));
+      }
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.DELETE,
+        `users/${uid}/deletedEvents`
+      );
+    }
+  }
+
+  return {
+    eventsBackedUp: cache.eventHashes.size,
+    sponsorsBackedUp: cache.sponsorHashes.size,
+    speakersBackedUp: cache.speakerHashes.size,
+    newsProspectsBackedUp: cache.newsProspectHashes.size,
+    solutionProvidersBackedUp: cache.solutionProviderHashes.size,
+    deletedEventsBackedUp: cache.deletedEventHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };

@@ -1,5 +1,8 @@
 import express from "express";
-import { GoogleGenAI } from "@google/genai";
+import {
+  generateJsonWithFailover,
+  parseLlmJson,
+} from "./llmProvider.ts";
 import {
   ALL_NEWS_MARKETS,
   DEFAULT_NEWS_MARKETS,
@@ -26,15 +29,6 @@ import {
   updateRetentionMonths,
 } from "./newsProspectsStore.ts";
 
-const EXTRACTION_MODELS: Array<{
-  model: string;
-  thinkingLevel: "minimal" | "low";
-}> = [
-  { model: "gemini-helium", thinkingLevel: "minimal" },
-  { model: "gemini-3.5-flash-lite", thinkingLevel: "minimal" },
-  { model: "gemini-4-hydrogen", thinkingLevel: "low" },
-];
-const MODEL_CALL_TIMEOUT_MS = 60000;
 const EXTRACTION_BATCH_SIZE = 12;
 const BROWSER_USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -106,23 +100,6 @@ const scanJob: NewsScanJob = {
   lastError: null,
 };
 
-function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error(
-      "GEMINI_API_KEY is not configured. Please check Settings > Secrets."
-    );
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
-      },
-    },
-  });
-}
-
 function decodeXmlEntities(raw: string): string {
   return String(raw || "")
     .replace(/<!\[CDATA\[|\]\]>/g, "")
@@ -136,50 +113,6 @@ function decodeXmlEntities(raw: string): string {
       return Number.isFinite(code) ? String.fromCharCode(code) : "";
     })
     .trim();
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error(`Request timed out after ${ms}ms`)),
-      ms
-    );
-    promise.then(
-      (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-      (e) => {
-        clearTimeout(timer);
-        reject(e);
-      }
-    );
-  });
-}
-
-function extractJsonArray<T>(raw: string | undefined, fallback: T): T {
-  if (!raw) return fallback;
-  try {
-    return JSON.parse(raw.trim()) as T;
-  } catch {
-    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fenced) {
-      try {
-        return JSON.parse(fenced[1].trim()) as T;
-      } catch {
-        return fallback;
-      }
-    }
-    const objMatch = raw.match(/\{[\s\S]*\}/);
-    if (objMatch) {
-      try {
-        return JSON.parse(objMatch[0]) as T;
-      } catch {
-        return fallback;
-      }
-    }
-    return fallback;
-  }
 }
 
 async function verifyCompanyWebsiteLive(rawUrl?: string): Promise<string> {
@@ -354,7 +287,6 @@ async function extractVerifiedEntriesFromRssBatch(
   sharedWebsiteCache: Map<string, string>
 ): Promise<IncomingVerifiedNewsEntry[]> {
   if (batch.length === 0) return [];
-  const ai = getAiClient();
 
   const numberedLines = batch
     .map(
@@ -388,72 +320,56 @@ Return ONLY valid JSON matching the schema.`;
   let rawText: string | undefined;
   let lastErr: unknown;
 
-  for (let i = 0; i < EXTRACTION_MODELS.length; i += 1) {
-    const candidate = EXTRACTION_MODELS[i];
-    try {
-      const interaction = await withTimeout(
-        ai.interactions.create({
-          model: candidate.model,
-          input: prompt,
-          store: false,
-          generation_config: {
-            thinking_level: candidate.thinkingLevel,
-          },
-          response_format: {
-            type: "text",
-            mime_type: "application/json",
-            schema: {
+  try {
+    const llmRes = await generateJsonWithFailover({
+      prompt: `${prompt}\n\nJSON FORMAT: {"items":[{"idx":0,"companyName":"...","companyWebsite":"https://...","signalType":"Enterprise News","fundingAmount":"","summary":"...","isEnterpriseTechProvider":true,"vendorTypeLabel":"B2B Tech Solution Provider"}]}`,
+      geminiThinkingLevel: "minimal",
+      geminiJsonSchema: {
+        type: "object",
+        properties: {
+          items: {
+            type: "array",
+            items: {
               type: "object",
               properties: {
-                items: {
-                  type: "array",
-                  items: {
-                    type: "object",
-                    properties: {
-                      idx: { type: "integer" },
-                      companyName: { type: "string" },
-                      companyWebsite: { type: "string" },
-                      signalType: { type: "string" },
-                      fundingAmount: { type: "string" },
-                      summary: { type: "string" },
-                      isEnterpriseTechProvider: { type: "boolean" },
-                      vendorTypeLabel: { type: "string" },
-                    },
-                    required: [
-                      "idx",
-                      "companyName",
-                      "companyWebsite",
-                      "signalType",
-                      "fundingAmount",
-                      "summary",
-                      "isEnterpriseTechProvider",
-                      "vendorTypeLabel",
-                    ],
-                  },
-                },
+                idx: { type: "integer" },
+                companyName: { type: "string" },
+                companyWebsite: { type: "string" },
+                signalType: { type: "string" },
+                fundingAmount: { type: "string" },
+                summary: { type: "string" },
+                isEnterpriseTechProvider: { type: "boolean" },
+                vendorTypeLabel: { type: "string" },
               },
-              required: ["items"],
+              required: [
+                "idx",
+                "companyName",
+                "companyWebsite",
+                "signalType",
+                "fundingAmount",
+                "summary",
+                "isEnterpriseTechProvider",
+                "vendorTypeLabel",
+              ],
             },
           },
-        }),
-        MODEL_CALL_TIMEOUT_MS
-      );
-      rawText = interaction.output_text;
-      if (rawText && rawText.trim().length > 0) {
-        break;
-      }
-    } catch (err) {
-      lastErr = err;
-      const msg = err instanceof Error ? err.message : String(err);
-      if (msg.includes("API_KEY_INVALID") || msg.includes("PERMISSION_DENIED")) {
-        throw err;
-      }
-      await new Promise((r) => setTimeout(r, 900 * (i + 1)));
+        },
+        required: ["items"],
+      },
+      temperature: 0.1,
+      maxTokens: 4096,
+    });
+    rawText = llmRes.text;
+  } catch (err) {
+    lastErr = err;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("No AI provider API key is configured")) {
+      throw err;
     }
   }
 
   if (!rawText) {
-    // Auto-split batch in half if every model timed out on this size
+    // Auto-split batch in half if every provider failed/timed out on this size
     if (batch.length > 4) {
       const mid = Math.ceil(batch.length / 2);
       const [left, right] = [
@@ -472,7 +388,7 @@ Return ONLY valid JSON matching the schema.`;
     return [];
   }
 
-  const parsed = extractJsonArray<{
+  const parsed = parseLlmJson<{
     items?: Array<{
       idx?: number;
       companyName?: string;
@@ -793,9 +709,9 @@ async function runBackgroundNewsScan(options: {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (
+          msg.includes("No AI provider API key is configured") ||
           msg.includes("API_KEY_INVALID") ||
-          msg.includes("PERMISSION_DENIED") ||
-          msg.includes("GEMINI_API_KEY")
+          msg.includes("PERMISSION_DENIED")
         ) {
           fatalAuthError = msg;
           scanJob.lastError = msg;

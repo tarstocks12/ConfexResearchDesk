@@ -15,6 +15,7 @@ export type NavSection =
   | "events-speakers"
   | "news-prospects"
   | "all-solution-providers"
+  | "deleted-events"
   | "control"
   | "sponsors"
   | "pitches"
@@ -551,6 +552,62 @@ export interface SolutionProviderItem {
   lastVerifiedAt: string;
 }
 
+export type LlmProviderId = "gemini" | "nvidia-lightning" | "nvidia-ultra";
+
+export interface LlmProviderHealth {
+  configured: boolean;
+  keyPrefixValid: boolean;
+  cooldownRemainingSec: number;
+  cooldownUntil: string | null;
+  lastError: string | null;
+  lastSuccessAt: string | null;
+  lastModel: string | null;
+}
+
+export interface LlmStatusResponse {
+  geminiConfigured: boolean;
+  nvidiaConfigured: boolean;
+  nvidiaUltraConfigured: boolean;
+  activeProvider: LlmProviderId | null;
+  activeModel: string | null;
+  providers: Record<LlmProviderId, LlmProviderHealth>;
+  cooldowns: {
+    geminiUntil: string | null;
+    nvidiaLightningUntil: string | null;
+    nvidiaUltraUntil: string | null;
+  };
+  stats: {
+    lastProvider: LlmProviderId | null;
+    lastModel: string | null;
+    totalCalls: number;
+    totalFailovers: number;
+    totalRetries: number;
+    lastError?: string | null;
+  };
+}
+
+export interface LlmTestResultItem {
+  provider: LlmProviderId;
+  configured: boolean;
+  keyFormatOk: boolean;
+  modelTested: string | null;
+  ok: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+  ttftMs?: number | null;
+  error: string | null;
+  sampleModels: string[];
+}
+
+export interface LlmTestResponse {
+  modelsEndpointOk?: boolean;
+  modelsLatencyMs?: number;
+  modelsCount?: number;
+  modelsError?: string | null;
+  results: LlmTestResultItem[];
+  status?: LlmStatusResponse;
+}
+
 export interface SolutionProvidersOverview {
   totalProviders: number;
   multiSourceCount: number;
@@ -574,11 +631,54 @@ export interface SolutionProvidersOverview {
     progressPct: number;
     pairsChecked: number;
     totalPairs: number;
+    feedsChecked?: number;
+    totalFeeds?: number;
+    headlinesFetched?: number;
+    batchesDone?: number;
+    totalBatches?: number;
     providersAdded: number;
     providersEnriched: number;
     duplicatesSkipped: number;
     disqualifiedCount: number;
+    lastProvider?: LlmProviderId | null;
+    lastModel?: string | null;
+    failoversCount?: number;
+    retriesCount?: number;
+    skippedBatches?: number;
     lastError: string | null;
   };
+}
+
+export type DeletedEventReason =
+  | "Irrelevant"
+  | "Fake / Outdated"
+  | "Duplicate"
+  | "Manual Blacklist"
+  | "Deleted";
+
+export interface DeletedEventRecord {
+  id: string;
+  name: string;
+  canonicalKey: string;
+  baseNameKey: string;
+  country: string;
+  category: string;
+  format?: string;
+  dates?: string;
+  organizer?: string;
+  website?: string;
+  reason: DeletedEventReason;
+  blacklisted: boolean;
+  deletedAt: string;
+  source?: string;
+}
+
+export interface DeletedEventsOverviewResponse {
+  items: DeletedEventRecord[];
+  total: number;
+  blacklistedCount: number;
+  unblockedCount: number;
+  countries: string[];
+  categories: string[];
 }
 

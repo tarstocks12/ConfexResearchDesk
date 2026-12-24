@@ -284,6 +284,39 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidDeletedEvent(data, userId, deletedEventId) {
+      return data.keys().hasAll([
+        'ownerId', 'deletedEventId', 'name', 'canonicalKey', 'baseNameKey',
+        'country', 'category', 'format', 'dates', 'organizer', 'website',
+        'reason', 'blacklisted', 'deletedAt', 'source', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'deletedEventId', 'name', 'canonicalKey', 'baseNameKey',
+        'country', 'category', 'format', 'dates', 'organizer', 'website',
+        'reason', 'blacklisted', 'deletedAt', 'source', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && isValidId(data.deletedEventId)
+      && data.deletedEventId == deletedEventId
+      && hasValidStr(data.name, 1, 240)
+      && hasValidStr(data.canonicalKey, 1, 200)
+      && hasValidStr(data.baseNameKey, 0, 200)
+      && hasValidStr(data.country, 1, 60)
+      && hasValidStr(data.category, 1, 80)
+      && hasValidStr(data.format, 0, 40)
+      && hasValidStr(data.dates, 0, 160)
+      && hasValidStr(data.organizer, 0, 200)
+      && hasValidStr(data.website, 0, 500)
+      && data.reason in ['Irrelevant', 'Fake / Outdated', 'Duplicate', 'Manual Blacklist', 'Deleted']
+      && data.blacklisted is bool
+      && hasValidStr(data.deletedAt, 0, 64)
+      && hasValidStr(data.source, 0, 160)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // ==================== COLLECTION MATCH BLOCKS ====================
 
     // 1. User Workspace Master Gate Root
@@ -533,6 +566,48 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(providerId)
+          && hasMasterGate(userId);
+      }
+
+      // 7. User-Persisted Deleted & Blacklisted Events ("Do Not Add" Database)
+      match /deletedEvents/{deletedEventId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(deletedEventId)
+          && hasMasterGate(userId);
+
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(deletedEventId)
+          && isValidDeletedEvent(incoming(), userId, deletedEventId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMasterGate(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(deletedEventId)
+          && isValidDeletedEvent(incoming(), userId, deletedEventId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().deletedEventId == existing().deletedEventId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Toggle blacklist status, update reason, or refresh deleted metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'canonicalKey', 'baseNameKey', 'country', 'category',
+              'format', 'dates', 'organizer', 'website', 'reason',
+              'blacklisted', 'deletedAt', 'source', 'updatedAt'
+            ])
+          )
+          && hasMasterGate(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(deletedEventId)
           && hasMasterGate(userId);
       }
     }

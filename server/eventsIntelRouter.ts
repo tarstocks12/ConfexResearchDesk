@@ -2,6 +2,7 @@ import express from "express";
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import {
   type BrandRelevance,
+  type DeletedEventReason,
   EVENT_CATEGORIES,
   type EventCategory,
   type EventTypeFormat,
@@ -16,6 +17,7 @@ import {
   type TrackedEventSponsor,
   type TrackedTechEvent,
   type VerificationMethod,
+  addManualBlacklistEvent,
   appendRefreshLog,
   buildScanWindow,
   classifyTechVendorAndPaidStatus,
@@ -36,12 +38,15 @@ import {
   hydrateFromCloudRecords,
   isEventConcluded,
   isValidPublicHttpUrl,
+  listDeletedEvents,
   loadEventsIntelDb,
   markEventSpeakerCrawlStatus,
   mergeDiscoveredEvents,
   mergeDiscoveredSpeakers,
   mergeDiscoveredSponsors,
   normalizeUrl,
+  removeDeletedEventsByIds,
+  updateDeletedEventsBlacklist,
   updateScanWindow,
   updateTrackedEvent,
 } from "./eventsIntelStore.ts";
@@ -275,7 +280,7 @@ const PARKED_DOMAIN_SIGNALS = [
   "domain expired",
 ];
 
-async function verifyEventUrlAndContent(
+export async function verifyEventUrlAndContent(
   rawUrl: string,
   eventName: string,
   organizer = ""
@@ -520,6 +525,46 @@ async function verifyEventUrlAndContent(
         pageTitle,
         reason: "Page did not look like a live conference or event website.",
       };
+    }
+
+    // Reject stale/abandoned event pages (e.g., "Anthill Inside 2026" pointing to a 2017 page)
+    const fullVisibleText = `${pageTitle} ${html
+      .replace(/<script[\s\S]*?<\/script>/gi, " ")
+      .replace(/<style[\s\S]*?<\/style>/gi, " ")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")}`;
+    const claimedYears = Array.from(
+      eventName.matchAll(/\b(202[5-9]|2030)\b/g)
+    ).map((m) => Number(m[1]));
+    const pageYears = Array.from(
+      new Set(
+        Array.from(fullVisibleText.matchAll(/\b(201\d|202\d)\b/g)).map((m) =>
+          Number(m[1])
+        )
+      )
+    );
+    if (pageYears.length > 0) {
+      const maxPageYear = Math.max(...pageYears);
+      const hasRecentOrUpcoming = pageYears.some((y) => y >= 2025);
+      if (!hasRecentOrUpcoming) {
+        return {
+          ok: false,
+          finalUrl,
+          pageTitle,
+          reason: `Website only shows past edition year(s) (latest: ${maxPageYear}) with no 2025+ edition.`,
+        };
+      }
+      if (claimedYears.length > 0) {
+        const targetYear = Math.max(...claimedYears);
+        if (maxPageYear < targetYear - 1) {
+          return {
+            ok: false,
+            finalUrl,
+            pageTitle,
+            reason: `Event claims ${targetYear}, but website only shows up to ${maxPageYear}.`,
+          };
+        }
+      }
     }
 
     return { ok: true, finalUrl, pageTitle };
@@ -5452,7 +5497,15 @@ Return ONLY valid JSON:
       const events = Array.isArray(req.body?.events) ? req.body.events : [];
       const sponsors = Array.isArray(req.body?.sponsors) ? req.body.sponsors : [];
       const speakers = Array.isArray(req.body?.speakers) ? req.body.speakers : [];
-      const result = hydrateFromCloudRecords({ events, sponsors, speakers });
+      const deletedEvents = Array.isArray(req.body?.deletedEvents)
+        ? req.body.deletedEvents
+        : [];
+      const result = hydrateFromCloudRecords({
+        events,
+        sponsors,
+        speakers,
+        deletedEvents,
+      });
       res.json(result);
     } catch (err) {
       res.status(500).json({ error: formatCleanError(err) });
@@ -5930,7 +5983,11 @@ Return ONLY valid JSON:
         res.status(400).json({ error: "No valid event IDs provided." });
         return;
       }
-      const result = deleteEventsByIds(eventIds);
+      const reason = String(req.body?.reason || "").trim() as DeletedEventReason | "";
+      const result = deleteEventsByIds(
+        eventIds,
+        reason || "Deleted"
+      );
       res.json(result);
     } catch (err) {
       res.status(500).json({ error: formatCleanError(err) });
@@ -5944,7 +6001,10 @@ Return ONLY valid JSON:
         res.status(400).json({ error: "eventId is required." });
         return;
       }
-      const result = deleteEventById(eventId);
+      const reasonRaw = String(
+        req.body?.reason || req.query?.reason || ""
+      ).trim() as DeletedEventReason | "";
+      const result = deleteEventById(eventId, reasonRaw || "Deleted");
       if (!result.deleted) {
         res.status(404).json({ error: "Event not found." });
         return;
@@ -6037,6 +6097,141 @@ Return ONLY valid JSON:
       const result = deleteCategoryBuckets(categories);
       if (result.deletedCategories.length === 0) {
         res.status(404).json({ error: "No matching category buckets found." });
+        return;
+      }
+      res.json(result);
+    } catch (err) {
+      res.status(500).json({ error: formatCleanError(err) });
+    }
+  });
+
+  // 24. Deleted Events & "Do Not Add" Blacklist Database
+  router.get("/deleted-events", (req, res) => {
+    try {
+      const search = String(req.query.search || "").trim().toLowerCase();
+      const country = String(req.query.country || "").trim();
+      const status = String(req.query.status || "all").trim().toLowerCase();
+
+      const allItems = listDeletedEvents();
+      const blacklistedCount = allItems.filter((i) => i.blacklisted).length;
+      const unblockedCount = allItems.length - blacklistedCount;
+
+      const filtered = allItems.filter((item) => {
+        if (country && country !== "All" && item.country !== country) {
+          return false;
+        }
+        if (status === "blacklisted" && !item.blacklisted) return false;
+        if (status === "unblocked" && item.blacklisted) return false;
+        if (search) {
+          const hay = `${item.name} ${item.country} ${item.category} ${item.organizer || ""} ${item.website || ""} ${item.reason}`.toLowerCase();
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+
+      const countries = Array.from(
+        new Set(allItems.map((i) => i.country))
+      ).sort();
+      const categories = Array.from(
+        new Set(allItems.map((i) => i.category))
+      ).sort();
+
+      res.json({
+        items: filtered,
+        total: allItems.length,
+        blacklistedCount,
+        unblockedCount,
+        countries,
+        categories,
+      });
+    } catch (err) {
+      res.status(500).json({ error: formatCleanError(err) });
+    }
+  });
+
+  router.post("/deleted-events/blacklist", (req, res) => {
+    try {
+      const rawIds = req.body?.ids;
+      if (!Array.isArray(rawIds) || rawIds.length === 0) {
+        res.status(400).json({ error: "Select at least one deleted event." });
+        return;
+      }
+      const ids = rawIds
+        .map((id) => String(id || "").trim())
+        .filter((id) => id.length > 0);
+      if (ids.length === 0) {
+        res.status(400).json({ error: "No valid IDs provided." });
+        return;
+      }
+      const blacklisted = Boolean(req.body?.blacklisted);
+      const reasonRaw = String(req.body?.reason || "").trim() as DeletedEventReason | "";
+      const result = updateDeletedEventsBlacklist(
+        ids,
+        blacklisted,
+        reasonRaw || undefined
+      );
+      res.json({
+        ...result,
+        total: result.items.length,
+        blacklistedCount: result.items.filter((i) => i.blacklisted).length,
+        unblockedCount: result.items.filter((i) => !i.blacklisted).length,
+      });
+    } catch (err) {
+      res.status(500).json({ error: formatCleanError(err) });
+    }
+  });
+
+  router.post("/deleted-events/manual", (req, res) => {
+    try {
+      const name = String(req.body?.name || "").trim();
+      if (!name) {
+        res.status(400).json({ error: "Event name is required." });
+        return;
+      }
+      const result = addManualBlacklistEvent({
+        name,
+        country: String(req.body?.country || "India").trim(),
+        category: String(req.body?.category || "Enterprise Technology").trim(),
+        website: String(req.body?.website || "").trim(),
+        reason: String(req.body?.reason || "Manual Blacklist").trim(),
+        removeMatchingActive: Boolean(req.body?.removeMatchingActive),
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: formatCleanError(err) });
+    }
+  });
+
+  router.post("/deleted-events/bulk-remove", (req, res) => {
+    try {
+      const rawIds = req.body?.ids;
+      if (!Array.isArray(rawIds) || rawIds.length === 0) {
+        res.status(400).json({ error: "Select at least one entry to remove." });
+        return;
+      }
+      const ids = rawIds
+        .map((id) => String(id || "").trim())
+        .filter((id) => id.length > 0);
+      if (ids.length === 0) {
+        res.status(400).json({ error: "No valid IDs provided." });
+        return;
+      }
+      res.json(removeDeletedEventsByIds(ids));
+    } catch (err) {
+      res.status(500).json({ error: formatCleanError(err) });
+    }
+  });
+
+  router.delete("/deleted-events/:id", (req, res) => {
+    try {
+      const id = String(req.params.id || "").trim();
+      if (!id) {
+        res.status(400).json({ error: "id is required." });
+        return;
+      }
+      const result = removeDeletedEventsByIds([id]);
+      if (result.removedCount === 0) {
+        res.status(404).json({ error: "Deleted event record not found." });
         return;
       }
       res.json(result);

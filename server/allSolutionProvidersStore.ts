@@ -113,6 +113,7 @@ export interface IncomingDiscoveredProvider {
   recommendedFormat: string;
   fundingAmount?: string;
   sourceUrl: string;
+  sources?: ProviderSourceLabel[];
 }
 
 const DB_DIR = path.resolve(process.cwd(), "data");
@@ -838,6 +839,11 @@ export function mergeDiscoveredProviders(
       byCanonical.get(keys.canonicalKey) ||
       (keys.hostKey ? byHost.get(keys.hostKey) : undefined);
 
+    const targetSources: ProviderSourceLabel[] =
+      Array.isArray(item.sources) && item.sources.length > 0
+        ? Array.from(new Set(item.sources))
+        : ["Web Discovery"];
+
     if (!existing) {
       const rec: SolutionProviderRecord = {
         id: toSafeDocId(keys.canonicalKey),
@@ -848,7 +854,7 @@ export function mergeDiscoveredProviders(
         categoriesList: [category],
         primaryMarket: market,
         marketsList: [market],
-        sources: ["Web Discovery"],
+        sources: [...targetSources],
         isTechSolutionVendor: true,
         isPaidSponsor: false,
         vendorClassification: "B2B Tech Solution Provider",
@@ -878,8 +884,13 @@ export function mergeDiscoveredProviders(
       if (keys.hostKey) byHost.set(keys.hostKey, rec);
       added += 1;
     } else {
-      const hadWeb = existing.sources.includes("Web Discovery");
-      addUnique(existing.sources, "Web Discovery");
+      let addedNewSource = false;
+      for (const src of targetSources) {
+        if (!existing.sources.includes(src)) {
+          addUnique(existing.sources, src);
+          addedNewSource = true;
+        }
+      }
       addUnique(existing.categoriesList, category);
       addUnique(existing.marketsList, market);
       if (!existing.companyWebsite && companyWebsite) {
@@ -893,7 +904,7 @@ export function mergeDiscoveredProviders(
       existing.lastVerifiedAt = nowIso;
       existing.lastUpdatedAt = nowIso;
       recomputeDerivedMetadata(existing);
-      if (!hadWeb) {
+      if (addedNewSource) {
         enriched += 1;
       } else {
         duplicatesSkipped += 1;
