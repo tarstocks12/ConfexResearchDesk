@@ -18,6 +18,7 @@ import {
   Globe,
   Mic,
   Newspaper,
+  Layers,
   Cloud,
 } from "lucide-react";
 import {
@@ -49,6 +50,7 @@ import { TwoFrontGtmView } from "./components/TwoFrontGtmView";
 import { EventsIntelDashboardView } from "./components/EventsIntelDashboardView";
 import { EventsSpeakersDashboardView } from "./components/EventsSpeakersDashboardView";
 import { NewsProspectsDashboardView } from "./components/NewsProspectsDashboardView";
+import { AllSolutionProvidersView } from "./components/AllSolutionProvidersView";
 import { CloudVaultStatusBar } from "./components/CloudVaultStatusBar";
 import { auth, signInWithGoogle, signOutUser } from "./lib/firebase";
 import {
@@ -57,6 +59,7 @@ import {
   deleteCategoryRecordsFromCloud,
   deleteEventFromCloud,
   deleteNewsProspectFromCloud,
+  deleteSolutionProviderFromCloud,
   deleteSpeakerFromCloud,
   deleteSponsorFromCloud,
   deleteSponsorsBatchFromCloud,
@@ -109,6 +112,7 @@ export default function App() {
     sponsorsBackedUp: 0,
     speakersBackedUp: 0,
     newsProspectsBackedUp: 0,
+    solutionProvidersBackedUp: 0,
     lastSyncedAt: null,
     lastRestoredSummary: null,
   });
@@ -185,6 +189,7 @@ export default function App() {
           sponsorsBackedUp: 0,
           speakersBackedUp: 0,
           newsProspectsBackedUp: 0,
+          solutionProvidersBackedUp: 0,
           lastSyncedAt: null,
           lastRestoredSummary: null,
         });
@@ -361,6 +366,27 @@ export default function App() {
         const nextStatus = await deleteNewsProspectFromCloud(
           firebaseUser,
           prospectId
+        );
+        setCloudStatus((prev) => ({
+          ...nextStatus,
+          lastRestoredSummary: prev.lastRestoredSummary,
+        }));
+      } catch (err) {
+        setCloudSyncError(
+          err instanceof Error ? err.message : "Cloud delete sync failed."
+        );
+      }
+    },
+    [firebaseUser]
+  );
+
+  const handleCloudDeleteSolutionProvider = useCallback(
+    async (providerId: string) => {
+      if (!firebaseUser) return;
+      try {
+        const nextStatus = await deleteSolutionProviderFromCloud(
+          firebaseUser,
+          providerId
         );
         setCloudStatus((prev) => ({
           ...nextStatus,
@@ -864,6 +890,11 @@ export default function App() {
         { id: "events-intel", label: "Events & Sponsors", icon: Globe },
         { id: "events-speakers", label: "Events & Speakers", icon: Mic },
         { id: "news-prospects", label: "News & PR Prospects", icon: Newspaper },
+        {
+          id: "all-solution-providers",
+          label: "All Solution Providers",
+          icon: Layers,
+        },
         { id: "projects", label: "Projects Hub", icon: FolderKanban },
         {
           id: "control",
@@ -1137,6 +1168,17 @@ export default function App() {
               activeProject={activeProject}
               onSendSponsorToFront1={handleAddSponsors}
               onDeleteNewsProspectFromCloud={handleCloudDeleteNewsProspect}
+            />
+          )}
+
+          {activeNav === "all-solution-providers" && (
+            <AllSolutionProvidersView
+              key={`all-solution-providers-${cloudHydrateVersion}`}
+              activeProject={activeProject}
+              onSendSponsorToFront1={handleAddSponsors}
+              onDeleteSolutionProviderFromCloud={
+                handleCloudDeleteSolutionProvider
+              }
             />
           )}
 

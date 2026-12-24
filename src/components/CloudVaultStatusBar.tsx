@@ -63,7 +63,8 @@ export const CloudVaultStatusBar: React.FC<CloudVaultStatusBarProps> = ({
     syncStatus.eventsBackedUp +
     syncStatus.sponsorsBackedUp +
     syncStatus.speakersBackedUp +
-    syncStatus.newsProspectsBackedUp;
+    syncStatus.newsProspectsBackedUp +
+    syncStatus.solutionProvidersBackedUp;
 
   return (
     <div className="flex items-center gap-2">
@@ -71,7 +72,7 @@ export const CloudVaultStatusBar: React.FC<CloudVaultStatusBarProps> = ({
         title={
           syncError
             ? syncError
-            : `Permanent Cloud Vault (${user.email || user.displayName}): ${syncStatus.eventsBackedUp} events · ${syncStatus.sponsorsBackedUp} sponsors · ${syncStatus.speakersBackedUp} speakers · ${syncStatus.newsProspectsBackedUp} news prospects stored safely in Firestore`
+            : `Permanent Cloud Vault (${user.email || user.displayName}): ${syncStatus.eventsBackedUp} events · ${syncStatus.sponsorsBackedUp} sponsors · ${syncStatus.speakersBackedUp} speakers · ${syncStatus.newsProspectsBackedUp} news prospects · ${syncStatus.solutionProvidersBackedUp} solution providers stored safely in Firestore`
         }
         className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-[13px] font-semibold whitespace-nowrap ${
           syncError
@@ -93,7 +94,7 @@ export const CloudVaultStatusBar: React.FC<CloudVaultStatusBarProps> = ({
             : syncError
               ? "Sync Retry Needed"
               : totalSaved > 0
-                ? `Cloud Saved (${syncStatus.eventsBackedUp}E · ${syncStatus.sponsorsBackedUp}Sp · ${syncStatus.speakersBackedUp}Sk · ${syncStatus.newsProspectsBackedUp}N)`
+                ? `Cloud Saved (${syncStatus.eventsBackedUp}E · ${syncStatus.sponsorsBackedUp}Sp · ${syncStatus.speakersBackedUp}Sk · ${syncStatus.newsProspectsBackedUp}N · ${syncStatus.solutionProvidersBackedUp}P)`
                 : "Cloud Vault Active"}
         </span>
       </div>

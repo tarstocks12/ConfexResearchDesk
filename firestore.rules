@@ -226,6 +226,64 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidSolutionProvider(data, userId, providerId) {
+      return data.keys().hasAll([
+        'ownerId', 'providerId', 'companyName', 'companyWebsite', 'canonicalKey',
+        'primaryCategory', 'categoriesList', 'primaryMarket', 'marketsList',
+        'sources', 'isTechSolutionVendor', 'isPaidSponsor', 'vendorClassification',
+        'budgetFitTier', 'estimatedScale', 'qualificationReason', 'recommendedBrand',
+        'recommendedFormat', 'fundingAmount', 'isStartupFunding',
+        'eventsParticipated', 'newsArticles', 'sourceUrls',
+        'latestActivityDate', 'firstSeenAt', 'lastUpdatedAt', 'lastVerifiedAt',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'ownerId', 'providerId', 'companyName', 'companyWebsite', 'canonicalKey',
+        'primaryCategory', 'categoriesList', 'primaryMarket', 'marketsList',
+        'sources', 'isTechSolutionVendor', 'isPaidSponsor', 'vendorClassification',
+        'budgetFitTier', 'estimatedScale', 'qualificationReason', 'recommendedBrand',
+        'recommendedFormat', 'fundingAmount', 'isStartupFunding',
+        'eventsParticipated', 'newsArticles', 'sourceUrls',
+        'latestActivityDate', 'firstSeenAt', 'lastUpdatedAt', 'lastVerifiedAt',
+        'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.ownerId)
+      && data.ownerId == request.auth.uid
+      && data.ownerId == userId
+      && isValidId(data.providerId)
+      && data.providerId == providerId
+      && hasValidStr(data.companyName, 1, 200)
+      && hasValidStr(data.companyWebsite, 0, 500)
+      && hasValidStr(data.canonicalKey, 1, 160)
+      && hasValidStr(data.primaryCategory, 1, 80)
+      && data.categoriesList is list && data.categoriesList.size() >= 1 && data.categoriesList.size() <= 10 && data.categoriesList[0] is string
+      && hasValidStr(data.primaryMarket, 1, 60)
+      && data.marketsList is list && data.marketsList.size() >= 1 && data.marketsList.size() <= 12 && data.marketsList[0] is string
+      && data.sources is list && data.sources.size() >= 1 && data.sources.size() <= 5 && data.sources[0] is string
+      && data.isTechSolutionVendor is bool
+      && data.isPaidSponsor is bool
+      && hasValidStr(data.vendorClassification, 0, 120)
+      && data.budgetFitTier in ['Enterprise / High Budget', 'Growth / Funded', 'Mid-Market Qualified']
+      && hasValidStr(data.estimatedScale, 0, 160)
+      && hasValidStr(data.qualificationReason, 0, 400)
+      && data.recommendedBrand in ['GTN', 'CTE', 'GTN & CTE']
+      && hasValidStr(data.recommendedFormat, 0, 80)
+      && hasValidStr(data.fundingAmount, 0, 120)
+      && data.isStartupFunding is bool
+      && data.eventsParticipated is list && data.eventsParticipated.size() <= 25
+      && (data.eventsParticipated.size() == 0 || data.eventsParticipated[0] is map)
+      && data.newsArticles is list && data.newsArticles.size() <= 25
+      && (data.newsArticles.size() == 0 || data.newsArticles[0] is map)
+      && data.sourceUrls is list && data.sourceUrls.size() <= 15
+      && (data.sourceUrls.size() == 0 || data.sourceUrls[0] is string)
+      && hasValidStr(data.latestActivityDate, 0, 64)
+      && hasValidStr(data.firstSeenAt, 0, 64)
+      && hasValidStr(data.lastUpdatedAt, 0, 64)
+      && hasValidStr(data.lastVerifiedAt, 0, 64)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     // ==================== COLLECTION MATCH BLOCKS ====================
 
     // 1. User Workspace Master Gate Root
@@ -428,6 +486,53 @@ service cloud.firestore {
         allow delete: if isVerifiedOwner(userId)
           && isValidId(userId)
           && isValidId(prospectId)
+          && hasMasterGate(userId);
+      }
+
+      // 6. User-Persisted Unified All Solution Providers
+      match /solutionProviders/{providerId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(providerId)
+          && hasMasterGate(userId);
+
+        allow list: if isOwner(userId)
+          && resource.data.ownerId == request.auth.uid;
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(providerId)
+          && isValidSolutionProvider(incoming(), userId, providerId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && hasMasterGate(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(providerId)
+          && isValidSolutionProvider(incoming(), userId, providerId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().providerId == existing().providerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Merge cross-source proof, update qualification/budget metadata or website
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'companyName', 'companyWebsite', 'canonicalKey', 'primaryCategory',
+              'categoriesList', 'primaryMarket', 'marketsList', 'sources',
+              'isTechSolutionVendor', 'isPaidSponsor', 'vendorClassification',
+              'budgetFitTier', 'estimatedScale', 'qualificationReason',
+              'recommendedBrand', 'recommendedFormat', 'fundingAmount',
+              'isStartupFunding', 'eventsParticipated', 'newsArticles',
+              'sourceUrls', 'latestActivityDate', 'firstSeenAt',
+              'lastUpdatedAt', 'lastVerifiedAt', 'updatedAt'
+            ])
+          )
+          && hasMasterGate(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(providerId)
           && hasMasterGate(userId);
       }
     }

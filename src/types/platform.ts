@@ -14,6 +14,7 @@ export type NavSection =
   | "events-intel"
   | "events-speakers"
   | "news-prospects"
+  | "all-solution-providers"
   | "control"
   | "sponsors"
   | "pitches"
@@ -490,3 +491,94 @@ export interface NewsProspectsOverview {
     lastError: string | null;
   };
 }
+
+export type ProviderSourceLabel =
+  | "Events & Sponsors"
+  | "News & PR"
+  | "Web Discovery";
+
+export type BudgetFitTier =
+  | "Enterprise / High Budget"
+  | "Growth / Funded"
+  | "Mid-Market Qualified";
+
+export interface ProviderEventProof {
+  eventId: string;
+  eventName: string;
+  eventWebsite: string;
+  country: string;
+  category: string;
+  role: string;
+  sourceUrl?: string;
+}
+
+export interface ProviderNewsProof {
+  id: string;
+  title: string;
+  url: string;
+  publisher: string;
+  publishedAt: string;
+  signalType: string;
+  fundingAmount?: string;
+}
+
+export interface SolutionProviderItem {
+  id: string;
+  companyName: string;
+  companyWebsite: string;
+  canonicalKey: string;
+  primaryCategory: string;
+  categoriesList: string[];
+  primaryMarket: string;
+  marketsList: string[];
+  sources: ProviderSourceLabel[];
+  isTechSolutionVendor: boolean;
+  isPaidSponsor: boolean;
+  vendorClassification: string;
+  budgetFitTier: BudgetFitTier;
+  estimatedScale: string;
+  qualificationReason: string;
+  recommendedBrand: "GTN" | "CTE" | "GTN & CTE";
+  recommendedFormat: string;
+  fundingAmount: string;
+  isStartupFunding: boolean;
+  eventsParticipated: ProviderEventProof[];
+  newsArticles: ProviderNewsProof[];
+  sourceUrls: string[];
+  latestActivityDate: string;
+  firstSeenAt: string;
+  lastUpdatedAt: string;
+  lastVerifiedAt: string;
+}
+
+export interface SolutionProvidersOverview {
+  totalProviders: number;
+  multiSourceCount: number;
+  highBudgetOrFundedCount: number;
+  techProvidersCount: number;
+  defaultMarkets: string[];
+  excludedByDefaultMarkets: string[];
+  allMarkets: string[];
+  categories: string[];
+  categoryCounts: Record<string, number>;
+  countryCounts: Record<string, number>;
+  sourceCounts: Record<string, number>;
+  budgetTierCounts: Record<string, number>;
+  lastMergedAt: string | null;
+  lastScanAt: string | null;
+  job: {
+    running: boolean;
+    cancelRequested: boolean;
+    startedAt: string | null;
+    currentStep: string;
+    progressPct: number;
+    pairsChecked: number;
+    totalPairs: number;
+    providersAdded: number;
+    providersEnriched: number;
+    duplicatesSkipped: number;
+    disqualifiedCount: number;
+    lastError: string | null;
+  };
+}
+

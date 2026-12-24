@@ -597,6 +597,188 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SolutionProvider": {
+      "title": "SolutionProvider",
+      "description": "A unified, deduplicated B2B enterprise technology solution provider consolidated across Events & Sponsors, News & PR, and grounded Web Discovery.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owning user.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "providerId": {
+          "type": "string",
+          "description": "Stable provider identifier matching the Firestore document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "companyName": {
+          "type": "string",
+          "description": "Verified B2B enterprise solution provider company name.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "companyWebsite": {
+          "type": "string",
+          "description": "Verified official corporate website URL.",
+          "maxLength": 500
+        },
+        "canonicalKey": {
+          "type": "string",
+          "description": "Normalized company deduplication key.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "primaryCategory": {
+          "type": "string",
+          "description": "Primary technology category bucket.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "categoriesList": {
+          "type": "array",
+          "description": "Bounded list (1-10) of associated category buckets."
+        },
+        "primaryMarket": {
+          "type": "string",
+          "description": "Primary APAC or MEA market country.",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "marketsList": {
+          "type": "array",
+          "description": "Bounded list (1-12) of associated market countries."
+        },
+        "sources": {
+          "type": "array",
+          "description": "Bounded list (1-5) of source labels confirming this provider."
+        },
+        "isTechSolutionVendor": {
+          "type": "boolean",
+          "description": "Whether the company is a genuine B2B enterprise technology solution provider."
+        },
+        "isPaidSponsor": {
+          "type": "boolean",
+          "description": "Whether the company has a confirmed paid event sponsorship signal."
+        },
+        "vendorClassification": {
+          "type": "string",
+          "description": "Classification label for the vendor.",
+          "maxLength": 120
+        },
+        "budgetFitTier": {
+          "type": "string",
+          "description": "Commercial sponsorship/roundtable budget qualification tier.",
+          "enum": ["Enterprise / High Budget", "Growth / Funded", "Mid-Market Qualified"]
+        },
+        "estimatedScale": {
+          "type": "string",
+          "description": "Factual scale or sponsorship evidence summary.",
+          "maxLength": 160
+        },
+        "qualificationReason": {
+          "type": "string",
+          "description": "Concise 1-line explanation of commercial qualification.",
+          "maxLength": 400
+        },
+        "recommendedBrand": {
+          "type": "string",
+          "description": "Recommended GTN/CTE brand fit.",
+          "enum": ["GTN", "CTE", "GTN & CTE"]
+        },
+        "recommendedFormat": {
+          "type": "string",
+          "description": "Recommended engagement format.",
+          "maxLength": 80
+        },
+        "fundingAmount": {
+          "type": "string",
+          "description": "Verified funding amount if applicable.",
+          "maxLength": 120
+        },
+        "isStartupFunding": {
+          "type": "boolean",
+          "description": "Whether the company has a verified startup funding signal."
+        },
+        "eventsParticipated": {
+          "type": "array",
+          "description": "Bounded list (0-25) of linked verified event participation proof maps."
+        },
+        "newsArticles": {
+          "type": "array",
+          "description": "Bounded list (0-25) of linked verified news/PR/funding proof maps."
+        },
+        "sourceUrls": {
+          "type": "array",
+          "description": "Bounded list (0-15) of verified proof URLs."
+        },
+        "latestActivityDate": {
+          "type": "string",
+          "description": "ISO timestamp of most recent verified activity.",
+          "maxLength": 64
+        },
+        "firstSeenAt": {
+          "type": "string",
+          "description": "ISO timestamp when first recorded.",
+          "maxLength": 64
+        },
+        "lastUpdatedAt": {
+          "type": "string",
+          "description": "ISO timestamp when last merged or enriched.",
+          "maxLength": 64
+        },
+        "lastVerifiedAt": {
+          "type": "string",
+          "description": "ISO timestamp when last verified.",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Firestore server timestamp on latest mutation."
+        }
+      },
+      "required": [
+        "ownerId",
+        "providerId",
+        "companyName",
+        "companyWebsite",
+        "canonicalKey",
+        "primaryCategory",
+        "categoriesList",
+        "primaryMarket",
+        "marketsList",
+        "sources",
+        "isTechSolutionVendor",
+        "isPaidSponsor",
+        "vendorClassification",
+        "budgetFitTier",
+        "estimatedScale",
+        "qualificationReason",
+        "recommendedBrand",
+        "recommendedFormat",
+        "fundingAmount",
+        "isStartupFunding",
+        "eventsParticipated",
+        "newsArticles",
+        "sourceUrls",
+        "latestActivityDate",
+        "firstSeenAt",
+        "lastUpdatedAt",
+        "lastVerifiedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -619,6 +801,10 @@
     "/users/{userId}/newsProspects/{prospectId}": {
       "schema": { "$ref": "#/entities/NewsProspect" },
       "description": "User-persisted verified News, PR, and startup funding sponsor prospects that survive all future application updates and container restarts."
+    },
+    "/users/{userId}/solutionProviders/{providerId}": {
+      "schema": { "$ref": "#/entities/SolutionProvider" },
+      "description": "User-persisted unified, deduplicated B2B enterprise technology solution providers consolidated across Events, News & PR, and Web Discovery."
     }
   }
 }

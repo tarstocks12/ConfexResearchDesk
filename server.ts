@@ -8,6 +8,8 @@ import {
   startSundayRefreshScheduler,
 } from "./server/eventsIntelRouter.ts";
 import { createNewsProspectsRouter } from "./server/newsProspectsRouter.ts";
+import { createAllSolutionProvidersRouter } from "./server/allSolutionProvidersRouter.ts";
+import { mergeSourcesIntoMasterDb } from "./server/allSolutionProvidersStore.ts";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,6 +18,7 @@ const app = express();
 app.use(express.json({ limit: "25mb" }));
 app.use("/api/events-intel", createEventsIntelRouter());
 app.use("/api/news-prospects", createNewsProspectsRouter());
+app.use("/api/solution-providers", createAllSolutionProvidersRouter());
 
 const PRIMARY_MODEL = "gemini-4-hydrogen";
 const FALLBACK_MODEL = "gemini-3.1-flash-lite";
@@ -681,6 +684,14 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === "production";
 
   startSundayRefreshScheduler();
+  try {
+    mergeSourcesIntoMasterDb();
+  } catch (err) {
+    console.warn(
+      "Initial All Solution Providers merge skipped:",
+      err instanceof Error ? err.message : String(err)
+    );
+  }
 
   if (!isProd) {
     const { createServer: createViteServer } = await import("vite");

@@ -135,11 +135,57 @@ export interface CloudNewsProspectRecord {
   updatedAt?: string;
 }
 
+export interface CloudSolutionProviderRecord {
+  id: string;
+  companyName: string;
+  companyWebsite?: string;
+  canonicalKey: string;
+  primaryCategory: string;
+  categoriesList: string[];
+  primaryMarket: string;
+  marketsList: string[];
+  sources: string[];
+  isTechSolutionVendor: boolean;
+  isPaidSponsor: boolean;
+  vendorClassification: string;
+  budgetFitTier: string;
+  estimatedScale: string;
+  qualificationReason: string;
+  recommendedBrand: string;
+  recommendedFormat: string;
+  fundingAmount?: string;
+  isStartupFunding: boolean;
+  eventsParticipated: Array<{
+    eventId: string;
+    eventName: string;
+    eventWebsite: string;
+    country: string;
+    category: string;
+    role: string;
+    sourceUrl?: string;
+  }>;
+  newsArticles: Array<{
+    id: string;
+    title: string;
+    url: string;
+    publisher: string;
+    publishedAt: string;
+    signalType: string;
+    fundingAmount?: string;
+  }>;
+  sourceUrls: string[];
+  latestActivityDate: string;
+  firstSeenAt: string;
+  lastUpdatedAt: string;
+  lastVerifiedAt: string;
+}
+
 export interface CloudSyncStatus {
   eventsBackedUp: number;
   sponsorsBackedUp: number;
   speakersBackedUp: number;
   newsProspectsBackedUp: number;
+  solutionProvidersBackedUp: number;
   lastSyncedAt: string | null;
   lastRestoredSummary: string | null;
 }
@@ -152,6 +198,7 @@ interface CloudIndexCache {
   sponsorHashes: Map<string, string>;
   speakerHashes: Map<string, string>;
   newsProspectHashes: Map<string, string>;
+  solutionProviderHashes: Map<string, string>;
 }
 
 let cloudCache: CloudIndexCache | null = null;
@@ -165,6 +212,7 @@ function ensureCache(uid: string): CloudIndexCache {
       sponsorHashes: new Map(),
       speakerHashes: new Map(),
       newsProspectHashes: new Map(),
+      solutionProviderHashes: new Map(),
     };
   }
   return cloudCache;
@@ -316,6 +364,115 @@ function buildNewsProspectPayload(uid: string, np: CloudNewsProspectRecord) {
       latestSignalType: boundStr(np.latestSignalType, 60, "Enterprise News"),
       latestArticleDate: boundStr(np.latestArticleDate, 64, ""),
       articles: safeArticles,
+    },
+  };
+}
+
+function buildSolutionProviderPayload(
+  uid: string,
+  sp: CloudSolutionProviderRecord
+) {
+  const providerId = sanitizeFirestoreId(sp.id, "spv");
+  const safeCategories = (
+    Array.isArray(sp.categoriesList) ? sp.categoriesList : []
+  )
+    .map((c) => boundStr(c, 80))
+    .filter(Boolean)
+    .slice(0, 10);
+  const safeMarkets = (Array.isArray(sp.marketsList) ? sp.marketsList : [])
+    .map((m) => boundStr(m, 60))
+    .filter(Boolean)
+    .slice(0, 12);
+  const safeSources = (Array.isArray(sp.sources) ? sp.sources : [])
+    .map((s) => boundStr(s, 40))
+    .filter(Boolean)
+    .slice(0, 5);
+  const safeEvents = (
+    Array.isArray(sp.eventsParticipated) ? sp.eventsParticipated : []
+  )
+    .slice(0, 25)
+    .map((e) => ({
+      eventId: boundStr(e.eventId, 128, "evt"),
+      eventName: boundStr(e.eventName, 240, "Event"),
+      eventWebsite: boundStr(e.eventWebsite, 500, ""),
+      country: boundStr(e.country, 60, "India"),
+      category: boundStr(e.category, 80, "Enterprise Technology"),
+      role: boundStr(e.role, 160, "Sponsor"),
+      sourceUrl: boundStr(e.sourceUrl, 500, ""),
+    }));
+  const safeArticles = (Array.isArray(sp.newsArticles) ? sp.newsArticles : [])
+    .slice(0, 25)
+    .map((a) => ({
+      id: boundStr(a.id, 120, "art"),
+      title: boundStr(a.title, 320, "Article"),
+      url: boundStr(a.url, 600, "https://news.google.com"),
+      publisher: boundStr(a.publisher, 120, "Verified News"),
+      publishedAt: boundStr(a.publishedAt, 64, new Date().toISOString()),
+      signalType: boundStr(a.signalType, 60, "Enterprise News"),
+      fundingAmount: boundStr(a.fundingAmount, 80, ""),
+    }));
+  const safeSourceUrls = (Array.isArray(sp.sourceUrls) ? sp.sourceUrls : [])
+    .map((u) => boundStr(u, 600))
+    .filter(Boolean)
+    .slice(0, 15);
+  const primaryCategory = boundStr(
+    sp.primaryCategory,
+    80,
+    "Enterprise Technology"
+  );
+  const primaryMarket = boundStr(sp.primaryMarket, 60, "India");
+  const recommendedBrand =
+    sp.recommendedBrand === "GTN" ||
+    sp.recommendedBrand === "CTE" ||
+    sp.recommendedBrand === "GTN & CTE"
+      ? sp.recommendedBrand
+      : "CTE";
+  const budgetFitTier =
+    sp.budgetFitTier === "Enterprise / High Budget" ||
+    sp.budgetFitTier === "Growth / Funded" ||
+    sp.budgetFitTier === "Mid-Market Qualified"
+      ? sp.budgetFitTier
+      : "Mid-Market Qualified";
+
+  return {
+    docId: providerId,
+    fields: {
+      ownerId: uid,
+      providerId,
+      companyName: boundStr(sp.companyName, 200, "Vendor"),
+      companyWebsite: boundStr(sp.companyWebsite, 500, ""),
+      canonicalKey: boundStr(sp.canonicalKey || providerId, 160, providerId),
+      primaryCategory,
+      categoriesList:
+        safeCategories.length > 0 ? safeCategories : [primaryCategory],
+      primaryMarket,
+      marketsList: safeMarkets.length > 0 ? safeMarkets : [primaryMarket],
+      sources: safeSources.length > 0 ? safeSources : ["Web Discovery"],
+      isTechSolutionVendor: Boolean(sp.isTechSolutionVendor),
+      isPaidSponsor: Boolean(sp.isPaidSponsor),
+      vendorClassification: boundStr(
+        sp.vendorClassification,
+        120,
+        "B2B Tech Solution Provider"
+      ),
+      budgetFitTier,
+      estimatedScale: boundStr(
+        sp.estimatedScale,
+        160,
+        "Verified Active Vendor"
+      ),
+      qualificationReason: boundStr(sp.qualificationReason, 400, ""),
+      recommendedBrand,
+      recommendedFormat: boundStr(sp.recommendedFormat, 80, "Round Table"),
+      fundingAmount: boundStr(sp.fundingAmount, 120, ""),
+      isStartupFunding: Boolean(sp.isStartupFunding),
+      eventsParticipated: safeEvents,
+      newsArticles: safeArticles,
+      sourceUrls: safeSourceUrls,
+      latestActivityDate: boundStr(sp.latestActivityDate, 64, ""),
+      firstSeenAt: boundStr(sp.firstSeenAt, 64, ""),
+      lastUpdatedAt: boundStr(sp.lastUpdatedAt, 64, ""),
+      lastVerifiedAt: boundStr(sp.lastVerifiedAt, 64, ""),
     },
   };
 }
@@ -773,6 +930,83 @@ export async function hydrateAndSyncWithCloud(
     handleFirestoreError(error, OperationType.LIST, newsProspectsPath);
   }
 
+  // 3c. Read persisted All Solution Providers
+  const solutionProvidersPath = `users/${uid}/solutionProviders`;
+  const cloudSolutionProviders: CloudSolutionProviderRecord[] = [];
+  try {
+    const spvQuery = query(
+      collection(db, "users", uid, "solutionProviders"),
+      where("ownerId", "==", uid)
+    );
+    const snap = await getDocs(spvQuery);
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      const rec: CloudSolutionProviderRecord = {
+        id: String(d.providerId || docSnap.id),
+        companyName: String(d.companyName || ""),
+        ...(d.companyWebsite ? { companyWebsite: String(d.companyWebsite) } : {}),
+        canonicalKey: String(d.canonicalKey || docSnap.id),
+        primaryCategory: String(d.primaryCategory || "Enterprise Technology"),
+        categoriesList: Array.isArray(d.categoriesList)
+          ? d.categoriesList.map(String)
+          : [String(d.primaryCategory || "Enterprise Technology")],
+        primaryMarket: String(d.primaryMarket || "India"),
+        marketsList: Array.isArray(d.marketsList)
+          ? d.marketsList.map(String)
+          : [String(d.primaryMarket || "India")],
+        sources: Array.isArray(d.sources)
+          ? d.sources.map(String)
+          : ["Web Discovery"],
+        isTechSolutionVendor: Boolean(d.isTechSolutionVendor),
+        isPaidSponsor: Boolean(d.isPaidSponsor),
+        vendorClassification: String(
+          d.vendorClassification || "B2B Tech Solution Provider"
+        ),
+        budgetFitTier: String(d.budgetFitTier || "Mid-Market Qualified"),
+        estimatedScale: String(d.estimatedScale || "Verified Active Vendor"),
+        qualificationReason: String(d.qualificationReason || ""),
+        recommendedBrand: String(d.recommendedBrand || "CTE"),
+        recommendedFormat: String(d.recommendedFormat || "Round Table"),
+        ...(d.fundingAmount ? { fundingAmount: String(d.fundingAmount) } : {}),
+        isStartupFunding: Boolean(d.isStartupFunding),
+        eventsParticipated: Array.isArray(d.eventsParticipated)
+          ? d.eventsParticipated.map((e: Record<string, unknown>) => ({
+              eventId: String(e.eventId || ""),
+              eventName: String(e.eventName || ""),
+              eventWebsite: String(e.eventWebsite || ""),
+              country: String(e.country || "India"),
+              category: String(e.category || "Enterprise Technology"),
+              role: String(e.role || "Sponsor"),
+              ...(e.sourceUrl ? { sourceUrl: String(e.sourceUrl) } : {}),
+            }))
+          : [],
+        newsArticles: Array.isArray(d.newsArticles)
+          ? d.newsArticles.map((a: Record<string, unknown>) => ({
+              id: String(a.id || ""),
+              title: String(a.title || ""),
+              url: String(a.url || ""),
+              publisher: String(a.publisher || "Verified News"),
+              publishedAt: String(a.publishedAt || ""),
+              signalType: String(a.signalType || "Enterprise News"),
+              ...(a.fundingAmount
+                ? { fundingAmount: String(a.fundingAmount) }
+                : {}),
+            }))
+          : [],
+        sourceUrls: Array.isArray(d.sourceUrls) ? d.sourceUrls.map(String) : [],
+        latestActivityDate: String(d.latestActivityDate || ""),
+        firstSeenAt: String(d.firstSeenAt || ""),
+        lastUpdatedAt: String(d.lastUpdatedAt || ""),
+        lastVerifiedAt: String(d.lastVerifiedAt || ""),
+      };
+      cloudSolutionProviders.push(rec);
+      const { docId, fields } = buildSolutionProviderPayload(uid, rec);
+      cache.solutionProviderHashes.set(docId, hashObject(fields));
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, solutionProvidersPath);
+  }
+
   // 4. Additively restore all cloud records into the running Express server
   let restoredCount = 0;
   let lastRestoredSummaryParts: string[] = [];
@@ -825,6 +1059,26 @@ export async function hydrateAndSyncWithCloud(
       if (npR > 0) {
         restoredCount += npR;
         lastRestoredSummaryParts.push(`${npR} news/PR prospect(s)`);
+      }
+    }
+  }
+
+  if (cloudSolutionProviders.length > 0) {
+    const spvHydrateRes = await fetch("/api/solution-providers/sync-hydrate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        providers: cloudSolutionProviders,
+      }),
+    });
+    if (spvHydrateRes.ok) {
+      const spvData = (await spvHydrateRes.json()) as {
+        providersRestored?: number;
+      };
+      const spvR = spvData.providersRestored || 0;
+      if (spvR > 0) {
+        restoredCount += spvR;
+        lastRestoredSummaryParts.push(`${spvR} solution provider(s)`);
       }
     }
   }
@@ -1119,6 +1373,74 @@ export async function backupLocalChangesToCloud(
     }
   }
 
+  // Phase E: Commit all new or changed All Solution Providers
+  try {
+    const spvExportRes = await fetch("/api/solution-providers/sync-export");
+    if (spvExportRes.ok) {
+      const spvExported = (await spvExportRes.json()) as {
+        providers?: CloudSolutionProviderRecord[];
+      };
+      const spvWrites: Array<{
+        docId: string;
+        isUpdate: boolean;
+        fields: ReturnType<typeof buildSolutionProviderPayload>["fields"];
+        hash: string;
+      }> = [];
+      for (const spv of spvExported.providers || []) {
+        const { docId, fields } = buildSolutionProviderPayload(uid, spv);
+        const hash = hashObject(fields);
+        const existingHash = cache.solutionProviderHashes.get(docId);
+        if (existingHash === hash) continue;
+        spvWrites.push({
+          docId,
+          isUpdate: existingHash !== undefined,
+          fields,
+          hash,
+        });
+      }
+      for (let i = 0; i < spvWrites.length; i += CHUNK_SIZE) {
+        const slice = spvWrites.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const item of slice) {
+          const ref = doc(db, "users", uid, "solutionProviders", item.docId);
+          if (item.isUpdate) {
+            const {
+              ownerId: _o,
+              providerId: _p,
+              ...mutableFields
+            } = item.fields;
+            batch.update(ref, {
+              ...mutableFields,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(ref, {
+              ...item.fields,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+        try {
+          await batch.commit();
+          for (const item of slice) {
+            cache.solutionProviderHashes.set(item.docId, item.hash);
+          }
+        } catch (error) {
+          handleFirestoreError(
+            error,
+            OperationType.WRITE,
+            `users/${uid}/solutionProviders`
+          );
+        }
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && /permission|quota|firestore/i.test(err.message)) {
+      throw err;
+    }
+  }
+
   const totalWrites =
     eventWrites.length + sponsorWrites.length + speakerWrites.length;
 
@@ -1135,6 +1457,7 @@ export async function backupLocalChangesToCloud(
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
     newsProspectsBackedUp: cache.newsProspectHashes.size,
+    solutionProvidersBackedUp: cache.solutionProviderHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
@@ -1210,6 +1533,7 @@ export async function deleteEventFromCloud(
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
     newsProspectsBackedUp: cache.newsProspectHashes.size,
+    solutionProvidersBackedUp: cache.solutionProviderHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
@@ -1251,6 +1575,7 @@ export async function deleteSponsorsBatchFromCloud(
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
     newsProspectsBackedUp: cache.newsProspectHashes.size,
+    solutionProvidersBackedUp: cache.solutionProviderHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
@@ -1292,6 +1617,7 @@ export async function deleteSpeakerFromCloud(
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
     newsProspectsBackedUp: cache.newsProspectHashes.size,
+    solutionProvidersBackedUp: cache.solutionProviderHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
@@ -1369,6 +1695,7 @@ export async function deleteCategoryRecordsFromCloud(
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
     newsProspectsBackedUp: cache.newsProspectHashes.size,
+    solutionProvidersBackedUp: cache.solutionProviderHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
@@ -1400,6 +1727,39 @@ export async function deleteNewsProspectFromCloud(
     sponsorsBackedUp: cache.sponsorHashes.size,
     speakersBackedUp: cache.speakerHashes.size,
     newsProspectsBackedUp: cache.newsProspectHashes.size,
+    solutionProvidersBackedUp: cache.solutionProviderHashes.size,
+    lastSyncedAt: new Date().toISOString(),
+    lastRestoredSummary: null,
+  };
+}
+
+/**
+ * Permanently deletes a solution provider record from Cloud Firestore Vault.
+ */
+export async function deleteSolutionProviderFromCloud(
+  user: User,
+  providerId: string
+): Promise<CloudSyncStatus> {
+  const uid = user.uid;
+  const cache = ensureCache(uid);
+  const docId = sanitizeFirestoreId(providerId, "spv");
+  try {
+    await deleteDoc(doc(db, "users", uid, "solutionProviders", docId));
+    cache.solutionProviderHashes.delete(docId);
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.DELETE,
+      `users/${uid}/solutionProviders/${docId}`
+    );
+  }
+
+  return {
+    eventsBackedUp: cache.eventHashes.size,
+    sponsorsBackedUp: cache.sponsorHashes.size,
+    speakersBackedUp: cache.speakerHashes.size,
+    newsProspectsBackedUp: cache.newsProspectHashes.size,
+    solutionProvidersBackedUp: cache.solutionProviderHashes.size,
     lastSyncedAt: new Date().toISOString(),
     lastRestoredSummary: null,
   };
